@@ -11,6 +11,8 @@ from features.voice.voice_commands import (
     WHISPER_INITIAL_PROMPT,
     VoiceCommandSink,
     CRYPTO_ERROR_BURST_THRESHOLD,
+    AUDIO_BUFFER_MAXLEN,
+    AUDIO_UTTERANCE_BUFFER_MAXLEN,
 )
 from features.voice import whisper_stt
 from tests.conftest import TEST_GUILD_ID
@@ -120,6 +122,15 @@ class TestVoiceCommandSinkAudioProcessing:
     def test_wants_opus_returns_false(self, sink_instance):
         sink, _, _, _ = sink_instance
         assert sink.wants_opus() is False
+
+    def test_expand_audio_buffer_for_utterance(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        from collections import deque
+
+        sink.audio_buffers[42] = deque([b'x'] * AUDIO_BUFFER_MAXLEN, maxlen=AUDIO_BUFFER_MAXLEN)
+        sink._expand_audio_buffer_for_utterance(42)
+        assert sink.audio_buffers[42].maxlen == AUDIO_UTTERANCE_BUFFER_MAXLEN
+        assert len(sink.audio_buffers[42]) == AUDIO_BUFFER_MAXLEN
 
     def test_write_buffers_voice_recv_pcm(self, sink_instance):
         sink, _, _, _ = sink_instance
