@@ -143,11 +143,12 @@ class TestVoiceCommandSinkAudioProcessing:
 
     def test_begin_post_join_stt_gate_cancels_hangover_tasks(self, sink_instance):
         sink, _, _, _ = sink_instance
-        task = asyncio.get_event_loop().create_task(asyncio.sleep(60))
-        sink._pending_process_tasks[42] = task
+        mock_task = MagicMock()
+        mock_task.done.return_value = False
+        sink._pending_process_tasks[42] = mock_task
         sink.begin_post_join_stt_gate()
         assert 42 not in sink._pending_process_tasks
-        task.cancel()
+        mock_task.cancel.assert_called_once()
 
     def test_write_buffers_voice_recv_pcm(self, sink_instance):
         sink, _, _, _ = sink_instance
