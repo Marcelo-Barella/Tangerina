@@ -136,6 +136,8 @@ def is_prompt_hallucination(text: str, full_prompt: str) -> bool:
     if len(words) < 2:
         prompt_stripped = (full_prompt or "").strip().lower()
         if prompt_stripped and cleaned.lower() == prompt_stripped:
+            if contains_wake_word(cleaned):
+                return False
             return True
         return False
     word_set = set(words)

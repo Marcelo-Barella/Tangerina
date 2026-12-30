@@ -251,6 +251,10 @@ class VoiceCommandSink(BaseSink):
         self._post_join_ignore_until = time.monotonic() + VOICE_STT_WARMUP_SEC
         self.audio_buffers.clear()
         self.speaking_users.clear()
+        for member_id in list(self._pending_process_tasks.keys()):
+            task = self._pending_process_tasks.pop(member_id, None)
+            if task and not task.done():
+                task.cancel()
 
     def note_crypto_error(self) -> None:
         now = time.monotonic()
@@ -336,6 +340,14 @@ class VoiceCommandSink(BaseSink):
         ):
             self.audio_buffers[member_id] = deque(buf, maxlen=AUDIO_UTTERANCE_BUFFER_MAXLEN)
 
+    def _reset_audio_buffer_after_utterance(self, member_id: int) -> None:
+        maxlen = (
+            AUDIO_UTTERANCE_BUFFER_MAXLEN
+            if member_id in self.speaking_users
+            else AUDIO_BUFFER_MAXLEN
+        )
+        self.audio_buffers[member_id] = deque(maxlen=maxlen)
+
     def _schedule_cancel_pending_process_task(self, member_id: int) -> None:
         loop = self._get_event_loop()
         if loop and loop.is_running():
@@ -377,7 +389,7 @@ class VoiceCommandSink(BaseSink):
         if member.id not in self.audio_buffers:
             return
         audio_chunks = list(self.audio_buffers[member.id])
-        self.audio_buffers[member.id].clear()
+        self._reset_audio_buffer_after_utterance(member.id)
         if len(audio_chunks) < MIN_AUDIO_CHUNKS:
             return
         combined_pcm = b''.join(audio_chunks)
