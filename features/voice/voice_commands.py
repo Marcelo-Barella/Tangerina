@@ -25,6 +25,7 @@ OPUS_SILENCE = b'\xf8\xff\xfe'
 LISTENING_DURATION = 5.0
 CANCEL_KEYWORDS = ['cancel', 'cancelar', 'stop', 'parar', 'nevermind', 'esquece']
 AUDIO_BUFFER_MAXLEN = 150
+AUDIO_UTTERANCE_BUFFER_MAXLEN = 500
 AUDIO_SAMPLE_RATE = 48000
 AUDIO_SAMPLE_WIDTH = 2
 AUDIO_CHANNELS = 1
@@ -203,7 +204,14 @@ class VoiceCommandSink(BaseSink):
             pcm = self._extract_pcm(data)
             if pcm:
                 if user.id not in self.audio_buffers:
-                    self.audio_buffers[user.id] = deque(maxlen=AUDIO_BUFFER_MAXLEN)
+                    buflen = (
+                        AUDIO_UTTERANCE_BUFFER_MAXLEN
+                        if user.id in self.speaking_users
+                        else AUDIO_BUFFER_MAXLEN
+                    )
+                    self.audio_buffers[user.id] = deque(maxlen=buflen)
+                elif user.id in self.speaking_users:
+                    self._expand_audio_buffer_for_utterance(user.id)
                 self.audio_buffers[user.id].append(pcm)
                 self.last_audio_timestamps[user.id] = time.time()
         except OpusError as e:
@@ -218,6 +226,7 @@ class VoiceCommandSink(BaseSink):
         @voice_recv.AudioSink.listener()
         def on_voice_member_speaking_start(self, member: discord.Member) -> None:
             self.speaking_users.add(member.id)
+            self._expand_audio_buffer_for_utterance(member.id)
             self._schedule_cancel_pending_process_task(member.id)
 
         @voice_recv.AudioSink.listener()
@@ -319,6 +328,13 @@ class VoiceCommandSink(BaseSink):
         except Exception as e:
             logger.warning("Join-ready TTS error for guild %s: %s", self.guild_id, e)
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
+
+    def _expand_audio_buffer_for_utterance(self, member_id: int) -> None:
+        buf = self.audio_buffers.get(member_id)
+        if buf is not None and (
+            buf.maxlen is None or buf.maxlen < AUDIO_UTTERANCE_BUFFER_MAXLEN
+        ):
+            self.audio_buffers[member_id] = deque(buf, maxlen=AUDIO_UTTERANCE_BUFFER_MAXLEN)
 
     def _schedule_cancel_pending_process_task(self, member_id: int) -> None:
         loop = self._get_event_loop()
