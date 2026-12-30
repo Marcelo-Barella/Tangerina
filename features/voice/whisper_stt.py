@@ -14,6 +14,12 @@ SHORT_WHISPER_PROMPT = os.getenv(
     "Transcreva em português brasileiro.",
 )
 PROMPT_HALLUCINATION_OVERLAP = float(os.getenv("WHISPER_PROMPT_OVERLAP_REJECT", "0.55"))
+STT_TARGET_SAMPLE_RATE = int(os.getenv("VOICE_STT_RESAMPLE_HZ", "16000"))
+VOICE_STT_MIN_COMMAND_SEC = float(os.getenv("VOICE_STT_MIN_COMMAND_SEC", "1.0"))
+WHISPER_WAKE_PROMPT = os.getenv(
+    "WHISPER_WAKE_PROMPT",
+    "Tangerina.",
+)
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
@@ -128,6 +134,11 @@ def is_prompt_hallucination(text: str, full_prompt: str) -> bool:
             return True
     words = _WORD_RE.findall(lower)
     if len(words) < 2:
+        prompt_stripped = (full_prompt or "").strip().lower()
+        if prompt_stripped and cleaned.lower() == prompt_stripped:
+            if contains_wake_word(cleaned):
+                return False
+            return True
         return False
     word_set = set(words)
     boilerplate_hits = word_set & _BOILERPLATE_WORDS
@@ -146,6 +157,36 @@ def is_prompt_hallucination(text: str, full_prompt: str) -> bool:
     ):
         return True
     return False
+
+
+def resample_mono_pcm(
+    pcm_mono: bytes,
+    *,
+    sample_width: int,
+    channels: int,
+    input_rate: int,
+    output_rate: int,
+) -> bytes:
+    if input_rate <= 0 or output_rate <= 0 or input_rate == output_rate:
+        return pcm_mono
+    try:
+        import audioop
+
+        converted, _state = audioop.ratecv(
+            pcm_mono,
+            sample_width,
+            channels,
+            input_rate,
+            output_rate,
+            None,
+        )
+        return converted
+    except (ImportError, AttributeError):
+        return pcm_mono
+
+
+def contains_wake_word(text: str, wake_word: str = "tangerina") -> bool:
+    return wake_word.lower() in (text or "").lower()
 
 
 def filter_transcript(text: Optional[str], full_prompt: str) -> Optional[str]:

@@ -25,6 +25,7 @@ OPUS_SILENCE = b'\xf8\xff\xfe'
 LISTENING_DURATION = 5.0
 CANCEL_KEYWORDS = ['cancel', 'cancelar', 'stop', 'parar', 'nevermind', 'esquece']
 AUDIO_BUFFER_MAXLEN = 150
+AUDIO_UTTERANCE_BUFFER_MAXLEN = int(os.getenv('VOICE_STT_UTTERANCE_BUFFER_CHUNKS', '500'))
 AUDIO_SAMPLE_RATE = 48000
 AUDIO_SAMPLE_WIDTH = 2
 AUDIO_CHANNELS = 1
@@ -32,6 +33,7 @@ LISTENING_VOLUME = 20
 CONNECTION_HEALTH_CHECK_INTERVAL = 5.0
 CONNECTION_TIMEOUT = 10.0
 VOICE_STT_WARMUP_SEC = float(os.getenv('VOICE_STT_WARMUP_SEC', '1.5'))
+VOICE_STT_HANGOVER_SEC = float(os.getenv('VOICE_STT_HANGOVER_SEC', '0.4'))
 VOICE_JOIN_READY_PHRASE = os.getenv('VOICE_JOIN_READY_PHRASE', 'Tangerina pronta.')
 VOICE_RECONNECT_DEBOUNCE_SEC = float(os.getenv('VOICE_RECONNECT_DEBOUNCE_SEC', '10'))
 VOICE_CRYPTO_RECONNECT_DEBOUNCE_SEC = float(os.getenv('VOICE_CRYPTO_RECONNECT_DEBOUNCE_SEC', '15'))
@@ -66,9 +68,14 @@ from features.voice.openai_whisper_api import (
     transcribe_openai_whisper,
 )
 from features.voice.whisper_stt import (
+    STT_TARGET_SAMPLE_RATE,
+    VOICE_STT_MIN_COMMAND_SEC,
+    WHISPER_WAKE_PROMPT,
     compute_clip_metrics,
+    contains_wake_word,
     filter_transcript,
     log_clip_metrics,
+    resample_mono_pcm,
     select_whisper_prompt,
 )
 
@@ -118,6 +125,7 @@ class VoiceCommandSink(BaseSink):
         self.tts_providers = tts_providers or {}
         self.speak_tts_func = speak_tts_func
         self.listening_mode: Dict[int, bool] = {}
+        self._wake_listening_pending: Set[int] = set()
         self.listening_tasks: Dict[int, asyncio.Task] = {}
         self.original_volumes: Dict[int, float] = {}
         self.last_audio_timestamps: Dict[int, float] = {}
@@ -134,6 +142,7 @@ class VoiceCommandSink(BaseSink):
         self._crypto_error_count = 0
         self._crypto_error_window_start = 0.0
         self._join_ready_task: Optional[asyncio.Task] = None
+        self._pending_process_tasks: Dict[int, asyncio.Task] = {}
         self._validate_provider_config()
 
     def _validate_provider_config(self) -> None:
@@ -147,6 +156,16 @@ class VoiceCommandSink(BaseSink):
             logger.info("OpenAI Whisper API provider enabled (whisper-1)")
         if self.whisper_provider == 'sidecar':
             logger.info(f"Whisper sidecar provider enabled, API URL: {self.whisper_api_url}")
+        if self.whisper_provider == 'two-stage':
+            logger.info(
+                "Two-stage Discord STT enabled: local sidecar for wake word, "
+                "OpenAI Whisper API for command text"
+            )
+            if not self.openai_api_key:
+                logger.warning(
+                    "OPENAI_API_KEY not set; two-stage will fall back to local sidecar "
+                    "transcription when a wake word is detected"
+                )
 
     def wants_opus(self) -> bool:
         return False
@@ -186,7 +205,14 @@ class VoiceCommandSink(BaseSink):
             pcm = self._extract_pcm(data)
             if pcm:
                 if user.id not in self.audio_buffers:
-                    self.audio_buffers[user.id] = deque(maxlen=AUDIO_BUFFER_MAXLEN)
+                    buflen = (
+                        AUDIO_UTTERANCE_BUFFER_MAXLEN
+                        if user.id in self.speaking_users
+                        else AUDIO_BUFFER_MAXLEN
+                    )
+                    self.audio_buffers[user.id] = deque(maxlen=buflen)
+                elif user.id in self.speaking_users:
+                    self._expand_audio_buffer_for_utterance(user.id)
                 self.audio_buffers[user.id].append(pcm)
                 self.last_audio_timestamps[user.id] = time.time()
         except OpusError as e:
@@ -201,6 +227,8 @@ class VoiceCommandSink(BaseSink):
         @voice_recv.AudioSink.listener()
         def on_voice_member_speaking_start(self, member: discord.Member) -> None:
             self.speaking_users.add(member.id)
+            self._expand_audio_buffer_for_utterance(member.id)
+            self._schedule_cancel_pending_process_task(member.id)
 
         @voice_recv.AudioSink.listener()
         def on_voice_member_speaking_stop(self, member: discord.Member) -> None:
@@ -212,7 +240,10 @@ class VoiceCommandSink(BaseSink):
             music_bot = self.music_bot_ref
             loop = self._get_event_loop()
             if loop and loop.is_running():
-                asyncio.run_coroutine_threadsafe(self.process_speech(member), loop)
+                asyncio.run_coroutine_threadsafe(
+                    self._schedule_process_speech_after_hangover(member),
+                    loop,
+                )
             else:
                 logger.error("No running event loop available to process speech")
 
@@ -221,6 +252,11 @@ class VoiceCommandSink(BaseSink):
         self._post_join_ignore_until = time.monotonic() + VOICE_STT_WARMUP_SEC
         self.audio_buffers.clear()
         self.speaking_users.clear()
+        self._wake_listening_pending.clear()
+        for member_id in list(self._pending_process_tasks.keys()):
+            task = self._pending_process_tasks.pop(member_id, None)
+            if task and not task.done():
+                task.cancel()
 
     def note_crypto_error(self) -> None:
         now = time.monotonic()
@@ -299,24 +335,111 @@ class VoiceCommandSink(BaseSink):
             logger.warning("Join-ready TTS error for guild %s: %s", self.guild_id, e)
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
 
-    async def process_speech(self, member: discord.Member) -> None:
+    def _expand_audio_buffer_for_utterance(self, member_id: int) -> None:
+        buf = self.audio_buffers.get(member_id)
+        if buf is not None and (
+            buf.maxlen is None or buf.maxlen < AUDIO_UTTERANCE_BUFFER_MAXLEN
+        ):
+            self.audio_buffers[member_id] = deque(buf, maxlen=AUDIO_UTTERANCE_BUFFER_MAXLEN)
+
+    def _reset_audio_buffer_after_utterance(self, member_id: int) -> None:
+        maxlen = (
+            AUDIO_UTTERANCE_BUFFER_MAXLEN
+            if member_id in self.speaking_users
+            else AUDIO_BUFFER_MAXLEN
+        )
+        self.audio_buffers[member_id] = deque(maxlen=maxlen)
+
+    def _shrink_audio_buffer_if_idle(self, member_id: int) -> None:
+        if member_id not in self.audio_buffers or member_id in self.speaking_users:
+            return
+        buf = self.audio_buffers[member_id]
+        if buf.maxlen is not None and buf.maxlen > AUDIO_BUFFER_MAXLEN:
+            self.audio_buffers[member_id] = deque(buf, maxlen=AUDIO_BUFFER_MAXLEN)
+
+    def _effective_listening_mode(self, member_id: int, listening_at_capture: bool) -> bool:
+        return (
+            listening_at_capture
+            or self.listening_mode.get(member_id, False)
+            or member_id in self._wake_listening_pending
+        )
+
+    def _schedule_cancel_pending_process_task(self, member_id: int) -> None:
+        loop = self._get_event_loop()
+        if loop and loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self._cancel_pending_process_task(member_id),
+                loop,
+            )
+            return
+        task = self._pending_process_tasks.pop(member_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    async def _cancel_pending_process_task(self, member_id: int) -> None:
+        task = self._pending_process_tasks.pop(member_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    async def _schedule_process_speech_after_hangover(self, member: discord.Member) -> None:
+        await self._cancel_pending_process_task(member.id)
+        listening_at_speech_end = self.listening_mode.get(member.id, False)
+
+        async def _run_after_hangover() -> None:
+            try:
+                if VOICE_STT_HANGOVER_SEC > 0:
+                    await asyncio.sleep(VOICE_STT_HANGOVER_SEC)
+                if member.id in self.speaking_users:
+                    return
+                self._pending_process_tasks.pop(member.id, None)
+                await self.process_speech(
+                    member,
+                    listening_at_capture=listening_at_speech_end,
+                )
+            except asyncio.CancelledError:
+                pass
+
+        self._pending_process_tasks[member.id] = asyncio.create_task(_run_after_hangover())
+
+    async def process_speech(
+        self,
+        member: discord.Member,
+        *,
+        listening_at_capture: Optional[bool] = None,
+    ) -> None:
         if not self._stt_accepting:
+            self._shrink_audio_buffer_if_idle(member.id)
             return
         if time.monotonic() < self._post_join_ignore_until:
+            self._shrink_audio_buffer_if_idle(member.id)
             return
         if member.id not in self.audio_buffers:
             return
         audio_chunks = list(self.audio_buffers[member.id])
-        self.audio_buffers[member.id].clear()
+        self._reset_audio_buffer_after_utterance(member.id)
         if len(audio_chunks) < MIN_AUDIO_CHUNKS:
             return
         combined_pcm = b''.join(audio_chunks)
         if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
             return
+        if listening_at_capture is None:
+            listening_at_capture = self.listening_mode.get(member.id, False)
+        stt_listening = self._effective_listening_mode(member.id, listening_at_capture)
         try:
-            audio_data = self._combine_audio_chunks(audio_chunks)
+            local_wake_detected = False
+            stt_chunks_target = (
+                STT_TARGET_SAMPLE_RATE if self.whisper_provider == 'two-stage' else AUDIO_SAMPLE_RATE
+            )
+            if self.whisper_provider == 'two-stage':
+                audio_data = self._combine_audio_chunks(
+                    audio_chunks,
+                    target_sample_rate=stt_chunks_target if STT_TARGET_SAMPLE_RATE > 0 else AUDIO_SAMPLE_RATE,
+                )
+            else:
+                audio_data = self._combine_audio_chunks(audio_chunks)
+            mono_pcm = self._pcm_mono_from_chunks(audio_chunks)
             metrics = compute_clip_metrics(
-                combined_pcm,
+                mono_pcm,
                 audio_data,
                 sample_rate=AUDIO_SAMPLE_RATE,
                 sample_width=AUDIO_SAMPLE_WIDTH,
@@ -328,24 +451,65 @@ class VoiceCommandSink(BaseSink):
                 metrics['duration_sec'],
             )
             async with self._transcribe_lock:
-                text = await self._transcribe_audio(audio_data, whisper_prompt)
-            text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
+                stt_listening = self._effective_listening_mode(
+                    member.id,
+                    listening_at_capture,
+                )
+                if stt_listening:
+                    await self._refresh_listening_timeout(member)
+                if self.whisper_provider == 'two-stage':
+                    text, local_wake_detected = await self._transcribe_two_stage(
+                        audio_data,
+                        whisper_prompt,
+                        metrics,
+                        member.id,
+                        stt_listening,
+                    )
+                else:
+                    text = await self._transcribe_audio(audio_data, whisper_prompt)
+                    text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
             if not text:
+                if local_wake_detected:
+                    await self._route_speech(
+                        member,
+                        "",
+                        is_listening=stt_listening,
+                        local_wake_detected=True,
+                    )
                 return
             logger.info(f"Transcribed from {member.display_name}: {text}")
-            await self._route_speech(member, text)
+            await self._route_speech(
+                member,
+                text,
+                is_listening=stt_listening,
+                local_wake_detected=local_wake_detected,
+            )
         except Exception as e:
             logger.error(f"Error processing speech from {member.display_name}: {e}")
+        finally:
+            self._wake_listening_pending.discard(member.id)
 
-    async def _route_speech(self, member: discord.Member, text: str) -> None:
+    async def _route_speech(
+        self,
+        member: discord.Member,
+        text: str,
+        *,
+        is_listening: Optional[bool] = None,
+        local_wake_detected: bool = False,
+    ) -> None:
         text_lower = text.lower().strip()
-        is_listening = self.listening_mode.get(member.id, False)
-        
-        if WAKE_WORD in text_lower:
-            wake_word_index = text_lower.find(WAKE_WORD)
-            command_text = text[wake_word_index + len(WAKE_WORD):].strip()
-            command_text = re.sub(r'^[,.\s]+', '', command_text)
-            
+        if is_listening is None:
+            is_listening = self.listening_mode.get(member.id, False)
+
+        has_wake_route = local_wake_detected or WAKE_WORD in text_lower
+        if has_wake_route:
+            if WAKE_WORD in text_lower:
+                wake_word_index = text_lower.find(WAKE_WORD)
+                command_text = text[wake_word_index + len(WAKE_WORD):].strip()
+                command_text = re.sub(r'^[,.\s]+', '', command_text)
+            else:
+                command_text = text.strip()
+
             if command_text and not is_listening:
                 await self._handle_voice_command(member, command_text)
             elif not is_listening:
@@ -357,24 +521,55 @@ class VoiceCommandSink(BaseSink):
         else:
             await self._handle_voice_command(member, text.strip())
 
-    def _combine_audio_chunks(self, chunks: List[bytes]) -> io.BytesIO:
+    def _pcm_mono_from_chunks(self, chunks: List[bytes]) -> bytes:
         combined = b''.join(chunks)
         try:
             import audioop
-            mono_audio = audioop.tomono(combined, 2, 1.0, 1.0)
+            return audioop.tomono(combined, AUDIO_SAMPLE_WIDTH, 1.0, 1.0)
         except (ImportError, AttributeError):
             stereo_samples = struct.unpack(f'<{len(combined)//2}h', combined)
-            mono_samples = [(stereo_samples[i] + stereo_samples[i + 1]) // 2
-                          for i in range(0, len(stereo_samples) - 1, 2)]
-            mono_audio = struct.pack(f'<{len(mono_samples)}h', *mono_samples)
+            mono_samples = [
+                (stereo_samples[i] + stereo_samples[i + 1]) // 2
+                for i in range(0, len(stereo_samples) - 1, 2)
+            ]
+            return struct.pack(f'<{len(mono_samples)}h', *mono_samples)
+
+    def _pcm_to_wav_buffer(
+        self,
+        mono_audio: bytes,
+        *,
+        sample_rate: int = AUDIO_SAMPLE_RATE,
+    ) -> io.BytesIO:
         wav_buffer = io.BytesIO()
         with wave.open(wav_buffer, 'wb') as wav_file:
             wav_file.setnchannels(AUDIO_CHANNELS)
             wav_file.setsampwidth(AUDIO_SAMPLE_WIDTH)
-            wav_file.setframerate(AUDIO_SAMPLE_RATE)
+            wav_file.setframerate(sample_rate)
             wav_file.writeframes(mono_audio)
         wav_buffer.seek(0)
         return wav_buffer
+
+    def _combine_audio_chunks(
+        self,
+        chunks: List[bytes],
+        *,
+        target_sample_rate: Optional[int] = None,
+    ) -> io.BytesIO:
+        mono_audio = self._pcm_mono_from_chunks(chunks)
+        output_rate = target_sample_rate or AUDIO_SAMPLE_RATE
+        if (
+            STT_TARGET_SAMPLE_RATE > 0
+            and output_rate == STT_TARGET_SAMPLE_RATE
+            and AUDIO_SAMPLE_RATE != output_rate
+        ):
+            mono_audio = resample_mono_pcm(
+                mono_audio,
+                sample_width=AUDIO_SAMPLE_WIDTH,
+                channels=AUDIO_CHANNELS,
+                input_rate=AUDIO_SAMPLE_RATE,
+                output_rate=output_rate,
+            )
+        return self._pcm_to_wav_buffer(mono_audio, sample_rate=output_rate)
 
     def _load_whisper_model(self) -> Optional[Any]:
         if self.whisper_model is not None:
@@ -402,6 +597,7 @@ class VoiceCommandSink(BaseSink):
             'openai': self._transcribe_openai_local,
             'sidecar': self._transcribe_sidecar,
             'zhipu': self._transcribe_zhipu,
+            'two-stage': self._transcribe_two_stage_legacy_entry,
         }
         handler = provider_map.get(self.whisper_provider)
         if handler:
@@ -416,6 +612,72 @@ class VoiceCommandSink(BaseSink):
                 timeout=TRANSCRIPTION_TIMEOUT,
             )
         return self._openai_whisper_client
+
+    async def _transcribe_two_stage_legacy_entry(
+        self,
+        audio_data: io.BytesIO,
+        whisper_prompt: str,
+    ) -> Optional[str]:
+        logger.warning(
+            "_transcribe_audio called with two-stage provider; use process_speech path instead"
+        )
+        return await self._transcribe_sidecar(audio_data, whisper_prompt)
+
+    async def _transcribe_two_stage(
+        self,
+        audio_data: io.BytesIO,
+        whisper_prompt: str,
+        metrics: Dict[str, Any],
+        member_id: int,
+        is_listening: bool = False,
+    ) -> tuple[Optional[str], bool]:
+        duration_sec = float(metrics.get('duration_sec') or 0.0)
+        if is_listening:
+            if duration_sec < VOICE_STT_MIN_COMMAND_SEC:
+                logger.info(
+                    "Skipping listening-window STT (duration %.2fs < %.2fs)",
+                    duration_sec,
+                    VOICE_STT_MIN_COMMAND_SEC,
+                )
+                return None, False
+            if not self.openai_api_key:
+                logger.warning(
+                    "two-stage listening window: OPENAI_API_KEY missing; using local sidecar"
+                )
+                text = await self._transcribe_sidecar(audio_data, whisper_prompt)
+                return filter_transcript(text, WHISPER_INITIAL_PROMPT), False
+            text = await self._transcribe_openai_api(audio_data, whisper_prompt)
+            return filter_transcript(text, WHISPER_INITIAL_PROMPT), False
+
+        wake_audio = io.BytesIO(audio_data.getvalue())
+        wake_audio.seek(0)
+        wake_text = await self._transcribe_wake_local(wake_audio)
+        wake_text = filter_transcript(wake_text, WHISPER_WAKE_PROMPT)
+        if not wake_text or not contains_wake_word(wake_text, WAKE_WORD):
+            return None, False
+        self._wake_listening_pending.add(member_id)
+        logger.info("Local wake stage detected wake word in: %r", wake_text)
+        if duration_sec < VOICE_STT_MIN_COMMAND_SEC:
+            return wake_text, True
+        if not self.openai_api_key:
+            logger.warning(
+                "two-stage: OPENAI_API_KEY missing after wake; using local sidecar for utterance"
+            )
+            text = await self._transcribe_sidecar(audio_data, whisper_prompt)
+            return filter_transcript(text, WHISPER_INITIAL_PROMPT), True
+        command_audio = io.BytesIO(audio_data.getvalue())
+        command_audio.seek(0)
+        text = await self._transcribe_openai_api(command_audio, whisper_prompt)
+        return filter_transcript(text, WHISPER_INITIAL_PROMPT), True
+
+    async def _transcribe_wake_local(self, audio_data: io.BytesIO) -> Optional[str]:
+        if self.whisper_provider == 'openai':
+            return await self._transcribe_openai_local(audio_data, WHISPER_WAKE_PROMPT)
+        return await self._transcribe_sidecar(
+            audio_data,
+            WHISPER_WAKE_PROMPT,
+            force_local=True,
+        )
 
     async def _transcribe_openai_api(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
         if not self.openai_api_key:
@@ -462,7 +724,13 @@ class VoiceCommandSink(BaseSink):
         finally:
             self._cleanup_temp_file(tmp_file_path)
 
-    async def _transcribe_sidecar(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
+    async def _transcribe_sidecar(
+        self,
+        audio_data: io.BytesIO,
+        whisper_prompt: str,
+        *,
+        force_local: bool = False,
+    ) -> Optional[str]:
         audio_data.seek(0)
         audio_bytes = audio_data.read()
         url = f"{self.whisper_api_url.rstrip('/')}/transcribe"
@@ -470,6 +738,8 @@ class VoiceCommandSink(BaseSink):
         data.add_field('file', audio_bytes, filename='audio.wav', content_type='audio/wav')
         if whisper_prompt:
             data.add_field('prompt', whisper_prompt)
+        if force_local:
+            data.add_field('force_local', 'true')
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
@@ -616,6 +886,18 @@ class VoiceCommandSink(BaseSink):
             except asyncio.CancelledError:
                 pass
 
+    async def _refresh_listening_timeout(self, member: discord.Member) -> None:
+        if not self.listening_mode.get(member.id, False):
+            return
+        await self._cancel_listening_task(member.id)
+
+        async def listening_timeout():
+            await asyncio.sleep(LISTENING_DURATION)
+            if self.listening_mode.get(member.id, False):
+                await self._deactivate_listening_mode(member)
+
+        self.listening_tasks[member.id] = asyncio.create_task(listening_timeout())
+
     async def _activate_listening_mode(self, member: discord.Member) -> None:
         current_volume = await self._get_current_volume()
         if current_volume is None:
@@ -625,12 +907,7 @@ class VoiceCommandSink(BaseSink):
         self.listening_mode[member.id] = True
         await self.music_service.set_volume(self.guild_id, LISTENING_VOLUME)
         logger.info(f"Activated listening mode for {member.display_name}, volume lowered to {LISTENING_VOLUME}")
-        await self._cancel_listening_task(member.id)
-        async def listening_timeout():
-            await asyncio.sleep(LISTENING_DURATION)
-            if self.listening_mode.get(member.id, False):
-                await self._deactivate_listening_mode(member)
-        self.listening_tasks[member.id] = asyncio.create_task(listening_timeout())
+        await self._refresh_listening_timeout(member)
 
     async def _deactivate_listening_mode(self, member: discord.Member) -> None:
         if not self.listening_mode.get(member.id, False):
@@ -799,6 +1076,8 @@ class VoiceCommandSink(BaseSink):
             if vc:
                 self._voice_client = vc
                 self.last_audio_timestamps.clear()
+                for member_id in list(self._pending_process_tasks.keys()):
+                    await self._cancel_pending_process_task(member_id)
                 self.schedule_join_ready_flow()
                 logger.info(f"Successfully reconnected voice client for guild {guild_id}")
                 return True
@@ -825,5 +1104,11 @@ class VoiceCommandSink(BaseSink):
                     logger.warning(f"Error canceling task in cleanup: {e}")
         self.listening_tasks.clear()
         self.listening_mode.clear()
+        self._wake_listening_pending.clear()
         self.original_volumes.clear()
         self.last_audio_timestamps.clear()
+        for member_id in list(self._pending_process_tasks.keys()):
+            task = self._pending_process_tasks.pop(member_id, None)
+            if task and not task.done():
+                task.cancel()
+        self._pending_process_tasks.clear()

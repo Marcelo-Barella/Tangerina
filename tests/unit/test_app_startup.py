@@ -25,6 +25,17 @@ def _install_app_stubs() -> None:
     aiohttp_module = ModuleType("aiohttp")
     aiohttp_module.ClientSession = MagicMock()
     aiohttp_module.ClientTimeout = MagicMock()
+    for exc_name in (
+        "ClientConnectorError",
+        "ClientOSError",
+        "ServerDisconnectedError",
+    ):
+        setattr(
+            aiohttp_module,
+            exc_name,
+            type(exc_name, (Exception,), {}),
+        )
+    aiohttp_module.FormData = MagicMock()
     sys.modules["aiohttp"] = aiohttp_module
 
     music_bot_module = ModuleType("features.music.music_bot")
