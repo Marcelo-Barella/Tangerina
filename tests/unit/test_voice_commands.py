@@ -703,6 +703,120 @@ class TestVoiceCommandSinkTranscriptionProviders:
         assert captured['file'] == b'RIFF'
 
     @pytest.mark.asyncio
+    async def test_transcribe_sidecar_force_local_flag(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        captured = {}
+
+        class FakeFormData:
+            def add_field(self, name, value, **kwargs):
+                captured[name] = value
+
+        import io
+        audio_data = io.BytesIO(b'RIFF')
+
+        with patch('features.voice.voice_commands.aiohttp.FormData', FakeFormData):
+            with patch('aiohttp.ClientSession') as mock_session:
+                mock_response = AsyncMock()
+                mock_response.status = 200
+                mock_response.json = AsyncMock(return_value={'text': 'Tangerina'})
+                mock_post_cm = MagicMock()
+                mock_post_cm.__aenter__ = AsyncMock(return_value=mock_response)
+                mock_post_cm.__aexit__ = AsyncMock(return_value=None)
+                mock_session.return_value.__aenter__.return_value.post = MagicMock(return_value=mock_post_cm)
+
+                await sink._transcribe_sidecar(
+                    audio_data,
+                    whisper_stt.WHISPER_WAKE_PROMPT,
+                    force_local=True,
+                )
+
+        assert captured['force_local'] == 'true'
+
+    @pytest.mark.asyncio
+    async def test_two_stage_skips_without_wake(self):
+        mock_bot = MagicMock()
+        mock_vc = MagicMock()
+        mock_music_service = MagicMock()
+        sink = VoiceCommandSink(
+            bot_instance=mock_bot,
+            voice_client=mock_vc,
+            guild_id=TEST_GUILD_ID,
+            zhipu_api_key=None,
+            whisper_provider='two-stage',
+            music_service=mock_music_service,
+            openai_api_key='sk-test',
+        )
+        sink._transcribe_wake_local = AsyncMock(return_value='ruído qualquer')
+        sink._transcribe_openai_api = AsyncMock()
+
+        import io
+        result = await sink._transcribe_two_stage(
+            io.BytesIO(b'RIFF'),
+            whisper_stt.SHORT_WHISPER_PROMPT,
+            {'duration_sec': 2.0},
+            member_id=1,
+        )
+        assert result is None
+        sink._transcribe_openai_api.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_two_stage_openai_after_wake(self):
+        mock_bot = MagicMock()
+        mock_vc = MagicMock()
+        mock_music_service = MagicMock()
+        sink = VoiceCommandSink(
+            bot_instance=mock_bot,
+            voice_client=mock_vc,
+            guild_id=TEST_GUILD_ID,
+            zhipu_api_key=None,
+            whisper_provider='two-stage',
+            music_service=mock_music_service,
+            openai_api_key='sk-test',
+        )
+        sink._transcribe_wake_local = AsyncMock(return_value='tangerina')
+        sink._transcribe_openai_api = AsyncMock(
+            return_value='Tangerina toca música do Legião Urbana',
+        )
+
+        import io
+        result = await sink._transcribe_two_stage(
+            io.BytesIO(b'RIFF'),
+            whisper_stt.SHORT_WHISPER_PROMPT,
+            {'duration_sec': 2.5},
+            member_id=1,
+        )
+        assert result == 'Tangerina toca música do Legião Urbana'
+        sink._transcribe_openai_api.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_two_stage_listening_uses_openai_without_wake(self):
+        mock_bot = MagicMock()
+        mock_vc = MagicMock()
+        mock_music_service = MagicMock()
+        sink = VoiceCommandSink(
+            bot_instance=mock_bot,
+            voice_client=mock_vc,
+            guild_id=TEST_GUILD_ID,
+            zhipu_api_key=None,
+            whisper_provider='two-stage',
+            music_service=mock_music_service,
+            openai_api_key='sk-test',
+        )
+        sink.listening_mode[7] = True
+        sink._transcribe_wake_local = AsyncMock()
+        sink._transcribe_openai_api = AsyncMock(return_value='qual é a capital da França')
+
+        import io
+        result = await sink._transcribe_two_stage(
+            io.BytesIO(b'RIFF'),
+            whisper_stt.SHORT_WHISPER_PROMPT,
+            {'duration_sec': 2.0},
+            member_id=7,
+        )
+        assert result == 'qual é a capital da França'
+        sink._transcribe_wake_local.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_transcribe_sidecar_handles_timeout(self, sink_instance):
         sink, _, _, _ = sink_instance
         

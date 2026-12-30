@@ -51,6 +51,24 @@ class TestPromptHallucinationFilter:
 
 
 @pytest.mark.unit
+class TestWakeWordHelpers:
+    def test_contains_wake_word_case_insensitive(self):
+        assert whisper_stt.contains_wake_word("Olá TANGERINA toca")
+        assert not whisper_stt.contains_wake_word("toca música")
+
+    def test_resample_pcm_changes_length(self):
+        pcm = struct.pack("<h", 1000) * 48000
+        out = whisper_stt.resample_mono_pcm(
+            pcm,
+            sample_width=2,
+            channels=1,
+            input_rate=48000,
+            output_rate=16000,
+        )
+        assert len(out) < len(pcm)
+
+
+@pytest.mark.unit
 class TestClipMetrics:
     def test_compute_clip_metrics(self):
         wav = _make_wav(1.0)

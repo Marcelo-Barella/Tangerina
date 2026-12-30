@@ -102,6 +102,25 @@ class TestWhisperServerTranscribe:
         assert response.status_code == 200
         assert response.get_json() == {"text": "local text"}
 
+    def test_transcribe_force_local_skips_openai_api(self):
+        module = _load_whisper_server({"OPENAI_API_KEY": "sk-test"})
+        mock_model = MagicMock()
+        mock_model.transcribe.return_value = {"text": "Tangerina."}
+        with patch.object(module, "_load_local_model", return_value=mock_model):
+            with patch.object(module, "transcribe_openai_whisper") as transcribe:
+                client = module.app.test_client()
+                response = client.post(
+                    "/transcribe",
+                    data={
+                        "file": (BytesIO(b"RIFF"), "audio.wav"),
+                        "force_local": "true",
+                    },
+                    content_type="multipart/form-data",
+                )
+        assert response.status_code == 200
+        assert response.get_json() == {"text": "Tangerina."}
+        transcribe.assert_not_called()
+
     def test_transcribe_ignores_blank_api_key(self):
         module = _load_whisper_server({"OPENAI_API_KEY": "   "})
         mock_model = MagicMock()

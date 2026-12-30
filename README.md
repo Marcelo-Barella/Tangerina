@@ -296,7 +296,7 @@ O modelo de IA decide automaticamente quais ferramentas usar baseado no contexto
 - `SPOTIFY_CLIENT_SECRET` - Client Secret do Spotify Developer App
 - `TTS_PROVIDER` - Provedor TTS: 'elevenlabs', 'piper' ou 'omnivoice' (padrão: elevenlabs)
 - `ELEVEN_API_KEY` - Chave da API ElevenLabs para TTS
-- `WHISPER_PROVIDER` - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
+- `WHISPER_PROVIDER` - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar`, `two-stage` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
 
 **Variáveis de Memória (ChromaDB):**
 - `MEMORY_ENABLED` - Habilita memória de longo prazo (padrão: false)

@@ -127,8 +127,13 @@ def transcribe():
             )
         except Exception as metric_error:
             logger.debug("Could not log sidecar clip metrics: %s", metric_error)
+        force_local = (request.form.get("force_local") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
         with _transcribe_lock:
-            if _use_openai_api():
+            if _use_openai_api() and not force_local:
                 with open(tmp_path, "rb") as audio_file:
                     text_response = transcribe_openai_whisper(
                         _get_openai_client(),

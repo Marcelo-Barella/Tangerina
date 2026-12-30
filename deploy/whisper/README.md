@@ -1,6 +1,6 @@
 ## Whisper ASR sidecar
 
-HTTP transcription service used when `WHISPER_PROVIDER=sidecar`. Prefers the **OpenAI Whisper API** (`whisper-1`) when `OPENAI_API_KEY` is set; otherwise falls back to local `openai-whisper`.
+HTTP transcription service used when `WHISPER_PROVIDER=sidecar` or for the wake stage of `two-stage`. Prefers the **OpenAI Whisper API** (`whisper-1`) when `OPENAI_API_KEY` is set; otherwise falls back to local `openai-whisper`. Send form field `force_local=true` to require the local model (used for wake-word detection while the bot uses OpenAI for commands).
 
 ### Defaults
 
