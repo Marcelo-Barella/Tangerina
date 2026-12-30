@@ -218,7 +218,7 @@ class VoiceCommandSink(BaseSink):
         @voice_recv.AudioSink.listener()
         def on_voice_member_speaking_start(self, member: discord.Member) -> None:
             self.speaking_users.add(member.id)
-            self._cancel_pending_process_task(member.id)
+            self._schedule_cancel_pending_process_task(member.id)
 
         @voice_recv.AudioSink.listener()
         def on_voice_member_speaking_stop(self, member: discord.Member) -> None:
@@ -320,13 +320,25 @@ class VoiceCommandSink(BaseSink):
             logger.warning("Join-ready TTS error for guild %s: %s", self.guild_id, e)
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
 
-    def _cancel_pending_process_task(self, member_id: int) -> None:
+    def _schedule_cancel_pending_process_task(self, member_id: int) -> None:
+        loop = self._get_event_loop()
+        if loop and loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self._cancel_pending_process_task(member_id),
+                loop,
+            )
+            return
+        task = self._pending_process_tasks.pop(member_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    async def _cancel_pending_process_task(self, member_id: int) -> None:
         task = self._pending_process_tasks.pop(member_id, None)
         if task and not task.done():
             task.cancel()
 
     async def _schedule_process_speech_after_hangover(self, member: discord.Member) -> None:
-        self._cancel_pending_process_task(member.id)
+        await self._cancel_pending_process_task(member.id)
 
         async def _run_after_hangover() -> None:
             try:
@@ -334,6 +346,7 @@ class VoiceCommandSink(BaseSink):
                     await asyncio.sleep(VOICE_STT_HANGOVER_SEC)
                 if member.id in self.speaking_users:
                     return
+                self._pending_process_tasks.pop(member.id, None)
                 await self.process_speech(member)
             except asyncio.CancelledError:
                 pass
@@ -354,6 +367,9 @@ class VoiceCommandSink(BaseSink):
         combined_pcm = b''.join(audio_chunks)
         if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
             return
+        listening_at_capture = self.listening_mode.get(member.id, False)
+        if listening_at_capture:
+            await self._refresh_listening_timeout(member)
         try:
             stt_chunks_target = (
                 STT_TARGET_SAMPLE_RATE if self.whisper_provider == 'two-stage' else AUDIO_SAMPLE_RATE
@@ -365,8 +381,9 @@ class VoiceCommandSink(BaseSink):
                 )
             else:
                 audio_data = self._combine_audio_chunks(audio_chunks)
+            mono_pcm = self._pcm_mono_from_chunks(audio_chunks)
             metrics = compute_clip_metrics(
-                combined_pcm,
+                mono_pcm,
                 audio_data,
                 sample_rate=AUDIO_SAMPLE_RATE,
                 sample_width=AUDIO_SAMPLE_WIDTH,
@@ -384,6 +401,7 @@ class VoiceCommandSink(BaseSink):
                         whisper_prompt,
                         metrics,
                         member.id,
+                        listening_at_capture,
                     )
                 else:
                     text = await self._transcribe_audio(audio_data, whisper_prompt)
@@ -391,13 +409,20 @@ class VoiceCommandSink(BaseSink):
             if not text:
                 return
             logger.info(f"Transcribed from {member.display_name}: {text}")
-            await self._route_speech(member, text)
+            await self._route_speech(member, text, is_listening=listening_at_capture)
         except Exception as e:
             logger.error(f"Error processing speech from {member.display_name}: {e}")
 
-    async def _route_speech(self, member: discord.Member, text: str) -> None:
+    async def _route_speech(
+        self,
+        member: discord.Member,
+        text: str,
+        *,
+        is_listening: Optional[bool] = None,
+    ) -> None:
         text_lower = text.lower().strip()
-        is_listening = self.listening_mode.get(member.id, False)
+        if is_listening is None:
+            is_listening = self.listening_mode.get(member.id, False)
         
         if WAKE_WORD in text_lower:
             wake_word_index = text_lower.find(WAKE_WORD)
@@ -523,9 +548,9 @@ class VoiceCommandSink(BaseSink):
         whisper_prompt: str,
         metrics: Dict[str, Any],
         member_id: int,
+        is_listening: bool = False,
     ) -> Optional[str]:
         duration_sec = float(metrics.get('duration_sec') or 0.0)
-        is_listening = self.listening_mode.get(member_id, False)
         if is_listening:
             if duration_sec < VOICE_STT_MIN_COMMAND_SEC:
                 logger.info(
@@ -779,6 +804,18 @@ class VoiceCommandSink(BaseSink):
             except asyncio.CancelledError:
                 pass
 
+    async def _refresh_listening_timeout(self, member: discord.Member) -> None:
+        if not self.listening_mode.get(member.id, False):
+            return
+        await self._cancel_listening_task(member.id)
+
+        async def listening_timeout():
+            await asyncio.sleep(LISTENING_DURATION)
+            if self.listening_mode.get(member.id, False):
+                await self._deactivate_listening_mode(member)
+
+        self.listening_tasks[member.id] = asyncio.create_task(listening_timeout())
+
     async def _activate_listening_mode(self, member: discord.Member) -> None:
         current_volume = await self._get_current_volume()
         if current_volume is None:
@@ -788,12 +825,7 @@ class VoiceCommandSink(BaseSink):
         self.listening_mode[member.id] = True
         await self.music_service.set_volume(self.guild_id, LISTENING_VOLUME)
         logger.info(f"Activated listening mode for {member.display_name}, volume lowered to {LISTENING_VOLUME}")
-        await self._cancel_listening_task(member.id)
-        async def listening_timeout():
-            await asyncio.sleep(LISTENING_DURATION)
-            if self.listening_mode.get(member.id, False):
-                await self._deactivate_listening_mode(member)
-        self.listening_tasks[member.id] = asyncio.create_task(listening_timeout())
+        await self._refresh_listening_timeout(member)
 
     async def _deactivate_listening_mode(self, member: discord.Member) -> None:
         if not self.listening_mode.get(member.id, False):
@@ -963,7 +995,7 @@ class VoiceCommandSink(BaseSink):
                 self._voice_client = vc
                 self.last_audio_timestamps.clear()
                 for member_id in list(self._pending_process_tasks.keys()):
-                    self._cancel_pending_process_task(member_id)
+                    await self._cancel_pending_process_task(member_id)
                 self.schedule_join_ready_flow()
                 logger.info(f"Successfully reconnected voice client for guild {guild_id}")
                 return True
@@ -993,5 +1025,7 @@ class VoiceCommandSink(BaseSink):
         self.original_volumes.clear()
         self.last_audio_timestamps.clear()
         for member_id in list(self._pending_process_tasks.keys()):
-            self._cancel_pending_process_task(member_id)
+            task = self._pending_process_tasks.pop(member_id, None)
+            if task and not task.done():
+                task.cancel()
         self._pending_process_tasks.clear()

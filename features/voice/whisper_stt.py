@@ -134,6 +134,9 @@ def is_prompt_hallucination(text: str, full_prompt: str) -> bool:
             return True
     words = _WORD_RE.findall(lower)
     if len(words) < 2:
+        prompt_stripped = (full_prompt or "").strip().lower()
+        if prompt_stripped and cleaned.lower() == prompt_stripped:
+            return True
         return False
     word_set = set(words)
     boilerplate_hits = word_set & _BOILERPLATE_WORDS
