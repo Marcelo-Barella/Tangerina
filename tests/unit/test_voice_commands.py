@@ -141,6 +141,18 @@ class TestVoiceCommandSinkAudioProcessing:
         assert sink.audio_buffers[42].maxlen == AUDIO_BUFFER_MAXLEN
         assert len(sink.audio_buffers[42]) == 0
 
+    @pytest.mark.asyncio
+    async def test_shrink_audio_buffer_when_stt_gate_blocks(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        from collections import deque
+
+        sink.audio_buffers[42] = deque([b'x'], maxlen=AUDIO_UTTERANCE_BUFFER_MAXLEN)
+        sink._stt_accepting = False
+        mock_member = MagicMock(spec=discord.Member)
+        mock_member.id = 42
+        await sink.process_speech(mock_member)
+        assert sink.audio_buffers[42].maxlen == AUDIO_BUFFER_MAXLEN
+
     def test_begin_post_join_stt_gate_cancels_hangover_tasks(self, sink_instance):
         sink, _, _, _ = sink_instance
         mock_task = MagicMock()
@@ -226,6 +238,27 @@ class TestVoiceCommandSinkSpeechRouting:
         
         await sink._route_speech(mock_member, "tangerina")
         sink._activate_listening_mode.assert_called_once_with(mock_member)
+
+    @pytest.mark.asyncio
+    async def test_route_speech_local_wake_without_cloud_wake_word(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        sink._handle_voice_command = AsyncMock()
+        mock_member = MagicMock(spec=discord.Member)
+        await sink._route_speech(
+            mock_member,
+            "toca música do Legião Urbana",
+            local_wake_detected=True,
+        )
+        sink._handle_voice_command.assert_called_once()
+        assert sink._handle_voice_command.call_args[0][1] == "toca música do Legião Urbana"
+
+    @pytest.mark.asyncio
+    async def test_route_speech_local_wake_empty_activates_listening(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        sink._activate_listening_mode = AsyncMock()
+        mock_member = MagicMock(spec=discord.Member)
+        await sink._route_speech(mock_member, "", local_wake_detected=True)
+        sink._activate_listening_mode.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_route_speech_in_listening_mode_handles_listening(self, sink_instance):
@@ -779,13 +812,14 @@ class TestVoiceCommandSinkTranscriptionProviders:
         sink._transcribe_openai_api = AsyncMock()
 
         import io
-        result = await sink._transcribe_two_stage(
+        text, local_wake = await sink._transcribe_two_stage(
             io.BytesIO(b'RIFF'),
             whisper_stt.SHORT_WHISPER_PROMPT,
             {'duration_sec': 2.0},
             member_id=1,
         )
-        assert result is None
+        assert text is None
+        assert local_wake is False
         sink._transcribe_openai_api.assert_not_called()
 
     @pytest.mark.asyncio
@@ -808,13 +842,14 @@ class TestVoiceCommandSinkTranscriptionProviders:
         )
 
         import io
-        result = await sink._transcribe_two_stage(
+        text, local_wake = await sink._transcribe_two_stage(
             io.BytesIO(b'RIFF'),
             whisper_stt.SHORT_WHISPER_PROMPT,
             {'duration_sec': 2.5},
             member_id=1,
         )
-        assert result == 'Tangerina toca música do Legião Urbana'
+        assert text == 'Tangerina toca música do Legião Urbana'
+        assert local_wake is True
         sink._transcribe_openai_api.assert_called_once()
 
     @pytest.mark.asyncio
@@ -835,14 +870,15 @@ class TestVoiceCommandSinkTranscriptionProviders:
         sink._transcribe_openai_api = AsyncMock(return_value='qual é a capital da França')
 
         import io
-        result = await sink._transcribe_two_stage(
+        text, local_wake = await sink._transcribe_two_stage(
             io.BytesIO(b'RIFF'),
             whisper_stt.SHORT_WHISPER_PROMPT,
             {'duration_sec': 2.0},
             member_id=7,
             is_listening=True,
         )
-        assert result == 'qual é a capital da França'
+        assert text == 'qual é a capital da França'
+        assert local_wake is False
         sink._transcribe_wake_local.assert_not_called()
 
     @pytest.mark.asyncio

@@ -348,6 +348,13 @@ class VoiceCommandSink(BaseSink):
         )
         self.audio_buffers[member_id] = deque(maxlen=maxlen)
 
+    def _shrink_audio_buffer_if_idle(self, member_id: int) -> None:
+        if member_id not in self.audio_buffers or member_id in self.speaking_users:
+            return
+        buf = self.audio_buffers[member_id]
+        if buf.maxlen is not None and buf.maxlen > AUDIO_BUFFER_MAXLEN:
+            self.audio_buffers[member_id] = deque(buf, maxlen=AUDIO_BUFFER_MAXLEN)
+
     def _schedule_cancel_pending_process_task(self, member_id: int) -> None:
         loop = self._get_event_loop()
         if loop and loop.is_running():
@@ -367,6 +374,7 @@ class VoiceCommandSink(BaseSink):
 
     async def _schedule_process_speech_after_hangover(self, member: discord.Member) -> None:
         await self._cancel_pending_process_task(member.id)
+        listening_at_speech_end = self.listening_mode.get(member.id, False)
 
         async def _run_after_hangover() -> None:
             try:
@@ -375,16 +383,26 @@ class VoiceCommandSink(BaseSink):
                 if member.id in self.speaking_users:
                     return
                 self._pending_process_tasks.pop(member.id, None)
-                await self.process_speech(member)
+                await self.process_speech(
+                    member,
+                    listening_at_capture=listening_at_speech_end,
+                )
             except asyncio.CancelledError:
                 pass
 
         self._pending_process_tasks[member.id] = asyncio.create_task(_run_after_hangover())
 
-    async def process_speech(self, member: discord.Member) -> None:
+    async def process_speech(
+        self,
+        member: discord.Member,
+        *,
+        listening_at_capture: Optional[bool] = None,
+    ) -> None:
         if not self._stt_accepting:
+            self._shrink_audio_buffer_if_idle(member.id)
             return
         if time.monotonic() < self._post_join_ignore_until:
+            self._shrink_audio_buffer_if_idle(member.id)
             return
         if member.id not in self.audio_buffers:
             return
@@ -395,10 +413,12 @@ class VoiceCommandSink(BaseSink):
         combined_pcm = b''.join(audio_chunks)
         if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
             return
-        listening_at_capture = self.listening_mode.get(member.id, False)
+        if listening_at_capture is None:
+            listening_at_capture = self.listening_mode.get(member.id, False)
         if listening_at_capture:
             await self._refresh_listening_timeout(member)
         try:
+            local_wake_detected = False
             stt_chunks_target = (
                 STT_TARGET_SAMPLE_RATE if self.whisper_provider == 'two-stage' else AUDIO_SAMPLE_RATE
             )
@@ -424,7 +444,7 @@ class VoiceCommandSink(BaseSink):
             )
             async with self._transcribe_lock:
                 if self.whisper_provider == 'two-stage':
-                    text = await self._transcribe_two_stage(
+                    text, local_wake_detected = await self._transcribe_two_stage(
                         audio_data,
                         whisper_prompt,
                         metrics,
@@ -437,7 +457,12 @@ class VoiceCommandSink(BaseSink):
             if not text:
                 return
             logger.info(f"Transcribed from {member.display_name}: {text}")
-            await self._route_speech(member, text, is_listening=listening_at_capture)
+            await self._route_speech(
+                member,
+                text,
+                is_listening=listening_at_capture,
+                local_wake_detected=local_wake_detected,
+            )
         except Exception as e:
             logger.error(f"Error processing speech from {member.display_name}: {e}")
 
@@ -447,16 +472,21 @@ class VoiceCommandSink(BaseSink):
         text: str,
         *,
         is_listening: Optional[bool] = None,
+        local_wake_detected: bool = False,
     ) -> None:
         text_lower = text.lower().strip()
         if is_listening is None:
             is_listening = self.listening_mode.get(member.id, False)
-        
-        if WAKE_WORD in text_lower:
-            wake_word_index = text_lower.find(WAKE_WORD)
-            command_text = text[wake_word_index + len(WAKE_WORD):].strip()
-            command_text = re.sub(r'^[,.\s]+', '', command_text)
-            
+
+        has_wake_route = local_wake_detected or WAKE_WORD in text_lower
+        if has_wake_route:
+            if WAKE_WORD in text_lower:
+                wake_word_index = text_lower.find(WAKE_WORD)
+                command_text = text[wake_word_index + len(WAKE_WORD):].strip()
+                command_text = re.sub(r'^[,.\s]+', '', command_text)
+            else:
+                command_text = text.strip()
+
             if command_text and not is_listening:
                 await self._handle_voice_command(member, command_text)
             elif not is_listening:
@@ -577,7 +607,7 @@ class VoiceCommandSink(BaseSink):
         metrics: Dict[str, Any],
         member_id: int,
         is_listening: bool = False,
-    ) -> Optional[str]:
+    ) -> tuple[Optional[str], bool]:
         duration_sec = float(metrics.get('duration_sec') or 0.0)
         if is_listening:
             if duration_sec < VOICE_STT_MIN_COMMAND_SEC:
@@ -586,35 +616,35 @@ class VoiceCommandSink(BaseSink):
                     duration_sec,
                     VOICE_STT_MIN_COMMAND_SEC,
                 )
-                return None
+                return None, False
             if not self.openai_api_key:
                 logger.warning(
                     "two-stage listening window: OPENAI_API_KEY missing; using local sidecar"
                 )
                 text = await self._transcribe_sidecar(audio_data, whisper_prompt)
-                return filter_transcript(text, WHISPER_INITIAL_PROMPT)
+                return filter_transcript(text, WHISPER_INITIAL_PROMPT), False
             text = await self._transcribe_openai_api(audio_data, whisper_prompt)
-            return filter_transcript(text, WHISPER_INITIAL_PROMPT)
+            return filter_transcript(text, WHISPER_INITIAL_PROMPT), False
 
         wake_audio = io.BytesIO(audio_data.getvalue())
         wake_audio.seek(0)
         wake_text = await self._transcribe_wake_local(wake_audio)
         wake_text = filter_transcript(wake_text, WHISPER_WAKE_PROMPT)
         if not wake_text or not contains_wake_word(wake_text, WAKE_WORD):
-            return None
+            return None, False
         logger.info("Local wake stage detected wake word in: %r", wake_text)
         if duration_sec < VOICE_STT_MIN_COMMAND_SEC:
-            return wake_text
+            return wake_text, True
         if not self.openai_api_key:
             logger.warning(
                 "two-stage: OPENAI_API_KEY missing after wake; using local sidecar for utterance"
             )
             text = await self._transcribe_sidecar(audio_data, whisper_prompt)
-            return filter_transcript(text, WHISPER_INITIAL_PROMPT)
+            return filter_transcript(text, WHISPER_INITIAL_PROMPT), True
         command_audio = io.BytesIO(audio_data.getvalue())
         command_audio.seek(0)
         text = await self._transcribe_openai_api(command_audio, whisper_prompt)
-        return filter_transcript(text, WHISPER_INITIAL_PROMPT)
+        return filter_transcript(text, WHISPER_INITIAL_PROMPT), True
 
     async def _transcribe_wake_local(self, audio_data: io.BytesIO) -> Optional[str]:
         if self.whisper_provider == 'openai':
