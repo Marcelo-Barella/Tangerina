@@ -827,7 +827,7 @@ Todos os comandos de música funcionam por voz:
 
 #### Variáveis de Ambiente
 
-- `WHISPER_PROVIDER` (opcional) - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
+- `WHISPER_PROVIDER` (opcional) - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar`, `two-stage` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
 - `ZHIPU_API_KEY` (opcional) - Chave da API ZhipuAI GLM para chatbot e transcrição (necessário se WHISPER_PROVIDER=zhipu)
 - `TTS_PROVIDER` (opcional) - Provedor TTS: 'elevenlabs', 'piper' ou 'omnivoice' (padrão: elevenlabs)
 - `ELEVEN_API_KEY` (opcional) - Chave da API ElevenLabs para TTS
