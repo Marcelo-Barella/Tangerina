@@ -261,6 +261,50 @@ class TestVoiceCommandSinkSpeechRouting:
         sink._activate_listening_mode.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_process_speech_routes_confirmed_wake_without_command_text(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        sink.whisper_provider = 'two-stage'
+        mock_member = MagicMock(spec=discord.Member)
+        mock_member.id = 42
+        mock_member.display_name = 'Tester'
+        _fill_speech_buffer(sink, 42)
+        sink._route_speech = AsyncMock()
+        sink._transcribe_two_stage = AsyncMock(return_value=(None, True))
+        await sink.process_speech(mock_member, listening_at_capture=False)
+        sink._route_speech.assert_called_once()
+        assert sink._route_speech.call_args.kwargs['local_wake_detected'] is True
+
+    @pytest.mark.asyncio
+    async def test_two_stage_follow_up_uses_listening_while_wake_pending(self):
+        mock_bot = MagicMock()
+        mock_vc = MagicMock()
+        mock_music_service = MagicMock()
+        sink = VoiceCommandSink(
+            bot_instance=mock_bot,
+            voice_client=mock_vc,
+            guild_id=TEST_GUILD_ID,
+            zhipu_api_key=None,
+            whisper_provider='two-stage',
+            music_service=mock_music_service,
+            openai_api_key='sk-test',
+        )
+        sink._wake_listening_pending.add(7)
+        sink._transcribe_wake_local = AsyncMock()
+        sink._transcribe_openai_api = AsyncMock(return_value='skip this track')
+
+        import io
+        text, local_wake = await sink._transcribe_two_stage(
+            io.BytesIO(b'RIFF'),
+            whisper_stt.SHORT_WHISPER_PROMPT,
+            {'duration_sec': 2.0},
+            member_id=7,
+            is_listening=True,
+        )
+        assert text == 'skip this track'
+        assert local_wake is False
+        sink._transcribe_wake_local.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_route_speech_in_listening_mode_handles_listening(self, sink_instance):
         sink, _, _, _ = sink_instance
         sink._handle_listening_mode = AsyncMock()
@@ -851,6 +895,38 @@ class TestVoiceCommandSinkTranscriptionProviders:
         assert text == 'Tangerina toca música do Legião Urbana'
         assert local_wake is True
         sink._transcribe_openai_api.assert_called_once()
+
+    def test_effective_listening_includes_wake_pending(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        sink._wake_listening_pending.add(42)
+        assert sink._effective_listening_mode(42, False) is True
+        assert sink._effective_listening_mode(42, True) is True
+
+    @pytest.mark.asyncio
+    async def test_two_stage_wake_marks_listening_pending(self):
+        mock_bot = MagicMock()
+        mock_vc = MagicMock()
+        mock_music_service = MagicMock()
+        sink = VoiceCommandSink(
+            bot_instance=mock_bot,
+            voice_client=mock_vc,
+            guild_id=TEST_GUILD_ID,
+            zhipu_api_key=None,
+            whisper_provider='two-stage',
+            music_service=mock_music_service,
+            openai_api_key='sk-test',
+        )
+        sink._transcribe_wake_local = AsyncMock(return_value='tangerina')
+        sink._transcribe_openai_api = AsyncMock(return_value='play music')
+
+        import io
+        await sink._transcribe_two_stage(
+            io.BytesIO(b'RIFF'),
+            whisper_stt.SHORT_WHISPER_PROMPT,
+            {'duration_sec': 2.5},
+            member_id=42,
+        )
+        assert 42 in sink._wake_listening_pending
 
     @pytest.mark.asyncio
     async def test_two_stage_listening_uses_openai_without_wake(self):

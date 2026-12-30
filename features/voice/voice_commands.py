@@ -125,6 +125,7 @@ class VoiceCommandSink(BaseSink):
         self.tts_providers = tts_providers or {}
         self.speak_tts_func = speak_tts_func
         self.listening_mode: Dict[int, bool] = {}
+        self._wake_listening_pending: Set[int] = set()
         self.listening_tasks: Dict[int, asyncio.Task] = {}
         self.original_volumes: Dict[int, float] = {}
         self.last_audio_timestamps: Dict[int, float] = {}
@@ -251,6 +252,7 @@ class VoiceCommandSink(BaseSink):
         self._post_join_ignore_until = time.monotonic() + VOICE_STT_WARMUP_SEC
         self.audio_buffers.clear()
         self.speaking_users.clear()
+        self._wake_listening_pending.clear()
         for member_id in list(self._pending_process_tasks.keys()):
             task = self._pending_process_tasks.pop(member_id, None)
             if task and not task.done():
@@ -355,6 +357,13 @@ class VoiceCommandSink(BaseSink):
         if buf.maxlen is not None and buf.maxlen > AUDIO_BUFFER_MAXLEN:
             self.audio_buffers[member_id] = deque(buf, maxlen=AUDIO_BUFFER_MAXLEN)
 
+    def _effective_listening_mode(self, member_id: int, listening_at_capture: bool) -> bool:
+        return (
+            listening_at_capture
+            or self.listening_mode.get(member_id, False)
+            or member_id in self._wake_listening_pending
+        )
+
     def _schedule_cancel_pending_process_task(self, member_id: int) -> None:
         loop = self._get_event_loop()
         if loop and loop.is_running():
@@ -415,8 +424,7 @@ class VoiceCommandSink(BaseSink):
             return
         if listening_at_capture is None:
             listening_at_capture = self.listening_mode.get(member.id, False)
-        if listening_at_capture:
-            await self._refresh_listening_timeout(member)
+        stt_listening = self._effective_listening_mode(member.id, listening_at_capture)
         try:
             local_wake_detected = False
             stt_chunks_target = (
@@ -443,28 +451,43 @@ class VoiceCommandSink(BaseSink):
                 metrics['duration_sec'],
             )
             async with self._transcribe_lock:
+                stt_listening = self._effective_listening_mode(
+                    member.id,
+                    listening_at_capture,
+                )
+                if stt_listening:
+                    await self._refresh_listening_timeout(member)
                 if self.whisper_provider == 'two-stage':
                     text, local_wake_detected = await self._transcribe_two_stage(
                         audio_data,
                         whisper_prompt,
                         metrics,
                         member.id,
-                        listening_at_capture,
+                        stt_listening,
                     )
                 else:
                     text = await self._transcribe_audio(audio_data, whisper_prompt)
                     text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
             if not text:
+                if local_wake_detected:
+                    await self._route_speech(
+                        member,
+                        "",
+                        is_listening=stt_listening,
+                        local_wake_detected=True,
+                    )
                 return
             logger.info(f"Transcribed from {member.display_name}: {text}")
             await self._route_speech(
                 member,
                 text,
-                is_listening=listening_at_capture,
+                is_listening=stt_listening,
                 local_wake_detected=local_wake_detected,
             )
         except Exception as e:
             logger.error(f"Error processing speech from {member.display_name}: {e}")
+        finally:
+            self._wake_listening_pending.discard(member.id)
 
     async def _route_speech(
         self,
@@ -632,6 +655,7 @@ class VoiceCommandSink(BaseSink):
         wake_text = filter_transcript(wake_text, WHISPER_WAKE_PROMPT)
         if not wake_text or not contains_wake_word(wake_text, WAKE_WORD):
             return None, False
+        self._wake_listening_pending.add(member_id)
         logger.info("Local wake stage detected wake word in: %r", wake_text)
         if duration_sec < VOICE_STT_MIN_COMMAND_SEC:
             return wake_text, True
@@ -1080,6 +1104,7 @@ class VoiceCommandSink(BaseSink):
                     logger.warning(f"Error canceling task in cleanup: {e}")
         self.listening_tasks.clear()
         self.listening_mode.clear()
+        self._wake_listening_pending.clear()
         self.original_volumes.clear()
         self.last_audio_timestamps.clear()
         for member_id in list(self._pending_process_tasks.keys()):
