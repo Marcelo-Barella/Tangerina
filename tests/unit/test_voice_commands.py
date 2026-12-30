@@ -132,6 +132,23 @@ class TestVoiceCommandSinkAudioProcessing:
         assert sink.audio_buffers[42].maxlen == AUDIO_UTTERANCE_BUFFER_MAXLEN
         assert len(sink.audio_buffers[42]) == AUDIO_BUFFER_MAXLEN
 
+    def test_reset_audio_buffer_shrinks_after_utterance(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        from collections import deque
+
+        sink.audio_buffers[42] = deque(maxlen=AUDIO_UTTERANCE_BUFFER_MAXLEN)
+        sink._reset_audio_buffer_after_utterance(42)
+        assert sink.audio_buffers[42].maxlen == AUDIO_BUFFER_MAXLEN
+        assert len(sink.audio_buffers[42]) == 0
+
+    def test_begin_post_join_stt_gate_cancels_hangover_tasks(self, sink_instance):
+        sink, _, _, _ = sink_instance
+        task = asyncio.get_event_loop().create_task(asyncio.sleep(60))
+        sink._pending_process_tasks[42] = task
+        sink.begin_post_join_stt_gate()
+        assert 42 not in sink._pending_process_tasks
+        task.cancel()
+
     def test_write_buffers_voice_recv_pcm(self, sink_instance):
         sink, _, _, _ = sink_instance
         mock_user = MagicMock(spec=discord.Member)
