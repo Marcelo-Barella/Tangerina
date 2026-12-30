@@ -802,7 +802,6 @@ class TestVoiceCommandSinkTranscriptionProviders:
             music_service=mock_music_service,
             openai_api_key='sk-test',
         )
-        sink.listening_mode[7] = True
         sink._transcribe_wake_local = AsyncMock()
         sink._transcribe_openai_api = AsyncMock(return_value='qual é a capital da França')
 
@@ -812,6 +811,7 @@ class TestVoiceCommandSinkTranscriptionProviders:
             whisper_stt.SHORT_WHISPER_PROMPT,
             {'duration_sec': 2.0},
             member_id=7,
+            is_listening=True,
         )
         assert result == 'qual é a capital da França'
         sink._transcribe_wake_local.assert_not_called()

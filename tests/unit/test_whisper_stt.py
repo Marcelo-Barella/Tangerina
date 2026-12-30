@@ -49,6 +49,11 @@ class TestPromptHallucinationFilter:
     def test_filter_transcript_returns_none_for_hallucination(self):
         assert whisper_stt.filter_transcript("comandos de voz", WHISPER_INITIAL_PROMPT) is None
 
+    def test_rejects_exact_wake_prompt_echo(self):
+        prompt = whisper_stt.WHISPER_WAKE_PROMPT
+        assert whisper_stt.filter_transcript(prompt, prompt) is None
+        assert whisper_stt.filter_transcript("Tangerina.", prompt) is None
+
 
 @pytest.mark.unit
 class TestWakeWordHelpers:
