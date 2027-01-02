@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from chatbot.model_helper import BaseChatbot
 from chatbot.xai_config import post_xai_json, xai_setting
+from features.voice_perf import record_error
 
 DEFAULT_XAI_MODEL = "grok-4.3"
 XAI_CHAT_TIMEOUT = 60.0
@@ -112,9 +113,11 @@ class UnavailableChatbot:
         self.memory_manager = None
 
     async def generate_response(self, message: str, context: Optional[List[Dict]] = None) -> str:
+        record_error("missing_key")
         return UNAVAILABLE_REPLY
 
     async def generate_response_with_tools(
         self, message: str, *args: Any, **kwargs: Any
     ) -> Tuple[str, List[Dict[str, Any]]]:
+        record_error("missing_key")
         return UNAVAILABLE_REPLY, []
