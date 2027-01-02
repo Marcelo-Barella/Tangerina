@@ -142,6 +142,8 @@ services:
       - PYTHONPATH=/app
     volumes:
       - ../tests:/app/tests
+      - ../deploy:/app/deploy:ro
+      - ../scripts:/app/scripts:ro
     networks:
       - tangerina-network
     command: pytest tests/unit/ -v -m unit
