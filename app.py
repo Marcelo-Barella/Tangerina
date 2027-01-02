@@ -208,7 +208,7 @@ if create_omnivoice_client and (
         if TTS_PROVIDER == 'omnivoice':
             logger.info("OmniVoice TTS enabled")
         else:
-            logger.info("OmniVoice TTS sidecar client enabled for /tts/omnivoice/speak")
+            logger.info(f"OmniVoice TTS client registered for /tts/omnivoice/speak at {os.getenv('OMNIVOICE_API_URL')} (sidecar availability not checked)")
     except Exception as e:
         logger.warning(f"OmniVoice TTS disabled: {e}")
 
@@ -304,7 +304,7 @@ def run_flask() -> None:
 def run_discord() -> None:
     try:
         logger.info('Starting Discord bot...')
-        bot.run(DISCORD_BOT_TOKEN)
+        bot.run(DISCORD_BOT_TOKEN, log_handler=None)
     except KeyboardInterrupt:
         logger.info('Bot stopped by user')
     except Exception as e:
