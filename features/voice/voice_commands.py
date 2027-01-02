@@ -71,6 +71,12 @@ from features.voice.whisper_stt import (
     log_clip_metrics,
     select_whisper_prompt,
 )
+from features.voice.chimes import (
+    CHIME_CAPTURE_GUARD_SEC,
+    FALLING_CHIME,
+    RISING_CHIME,
+    play_chime,
+)
 
 try:
     import whisper
@@ -134,6 +140,8 @@ class VoiceCommandSink(BaseSink):
         self._crypto_error_count = 0
         self._crypto_error_window_start = 0.0
         self._join_ready_task: Optional[asyncio.Task] = None
+        self._chime_guard_until = 0.0
+        self._end_chime_played: Set[int] = set()
         self._validate_provider_config()
 
     def _validate_provider_config(self) -> None:
@@ -182,6 +190,8 @@ class VoiceCommandSink(BaseSink):
         try:
             packet = getattr(data, 'packet', None)
             if packet is not None and getattr(packet, 'decrypted_data', None) == OPUS_SILENCE:
+                return
+            if time.monotonic() < self._chime_guard_until:
                 return
             pcm = self._extract_pcm(data)
             if pcm:
@@ -313,6 +323,7 @@ class VoiceCommandSink(BaseSink):
         combined_pcm = b''.join(audio_chunks)
         if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
             return
+        self._play_end_of_utterance_chime(member.id)
         try:
             audio_data = self._combine_audio_chunks(audio_chunks)
             metrics = compute_clip_metrics(
@@ -616,6 +627,19 @@ class VoiceCommandSink(BaseSink):
             except asyncio.CancelledError:
                 pass
 
+    def _play_chime(self, chime: bytes) -> None:
+        try:
+            if play_chime(self._voice_client, chime):
+                self._chime_guard_until = time.monotonic() + CHIME_CAPTURE_GUARD_SEC
+        except Exception as e:
+            logger.warning("Failed to play chime for guild %s: %s", self.guild_id, e)
+
+    def _play_end_of_utterance_chime(self, member_id: int) -> None:
+        if not self.listening_mode.get(member_id, False) or member_id in self._end_chime_played:
+            return
+        self._end_chime_played.add(member_id)
+        self._play_chime(FALLING_CHIME)
+
     async def _activate_listening_mode(self, member: discord.Member) -> None:
         current_volume = await self._get_current_volume()
         if current_volume is None:
@@ -625,6 +649,8 @@ class VoiceCommandSink(BaseSink):
         self.listening_mode[member.id] = True
         await self.music_service.set_volume(self.guild_id, LISTENING_VOLUME)
         logger.info(f"Activated listening mode for {member.display_name}, volume lowered to {LISTENING_VOLUME}")
+        self._end_chime_played.discard(member.id)
+        self._play_chime(RISING_CHIME)
         await self._cancel_listening_task(member.id)
         async def listening_timeout():
             await asyncio.sleep(LISTENING_DURATION)
