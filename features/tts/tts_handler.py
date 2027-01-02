@@ -8,8 +8,8 @@ from typing import Optional, Dict, Any
 import discord
 
 from chatbot.xai_config import xai_fallback_reason
-from features.music.music_bot import stop_playback
 from features.tts.http_tts import cleanup_tts_file
+from features.music.music_bot import stop_playback
 from features.voice_perf import (
     VoiceStage,
     tts_model,
