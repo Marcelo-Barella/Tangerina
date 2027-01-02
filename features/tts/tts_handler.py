@@ -19,6 +19,7 @@ ELEVEN_MIXED_VOLUME = 0.5
 HTTP_TTS_PROVIDERS = {
     'piper': {'label': 'Piper', 'cleanup_delay': 5, 'mixed_volume': 0.2},
     'omnivoice': {'label': 'OmniVoice', 'cleanup_delay': 10, 'mixed_volume': 0.2},
+    'xai': {'label': 'xAI', 'cleanup_delay': 5, 'mixed_volume': 0.2},
 }
 
 

@@ -71,6 +71,7 @@ from features.voice.whisper_stt import (
     log_clip_metrics,
     select_whisper_prompt,
 )
+from features.voice.xai_stt import transcribe_xai
 
 try:
     import whisper
@@ -266,7 +267,8 @@ class VoiceCommandSink(BaseSink):
         if not self.speak_tts_func:
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
             return
-        if 'piper' not in self.tts_providers or not self.tts_providers['piper']:
+        tts_provider = self._voice_tts_provider()
+        if not self.tts_providers.get(tts_provider):
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
             return
         voice_client = self._voice_client
@@ -282,7 +284,7 @@ class VoiceCommandSink(BaseSink):
                 self.guild_id,
                 voice_client.channel.id,
                 phrase,
-                'piper',
+                tts_provider,
             )
             if isinstance(result, dict) and not result.get('success', True):
                 logger.warning(
@@ -402,6 +404,7 @@ class VoiceCommandSink(BaseSink):
             'openai': self._transcribe_openai_local,
             'sidecar': self._transcribe_sidecar,
             'zhipu': self._transcribe_zhipu,
+            'xai': self._transcribe_xai,
         }
         handler = provider_map.get(self.whisper_provider)
         if handler:
@@ -433,6 +436,16 @@ class VoiceCommandSink(BaseSink):
             return text if text else None
         except Exception as e:
             logger.error(f"OpenAI Whisper API transcription error: {e}")
+            return None
+
+    async def _transcribe_xai(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
+        try:
+            text = await asyncio.to_thread(
+                transcribe_xai, audio_data.getvalue(), DEFAULT_WHISPER_LANGUAGE or None
+            )
+            return text or None
+        except Exception as e:
+            logger.error(f"xAI STT transcription error: {e}")
             return None
 
     async def _transcribe_openai_local(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
@@ -683,12 +696,16 @@ class VoiceCommandSink(BaseSink):
         )
         return response
 
+    def _voice_tts_provider(self) -> str:
+        return 'xai' if self.tts_providers.get('xai') else 'piper'
+
     async def _speak_response_if_enabled(self, response: str) -> None:
-        if 'piper' not in self.tts_providers or not self.tts_providers['piper'] or not self.speak_tts_func:
+        tts_provider = self._voice_tts_provider()
+        if not self.tts_providers.get(tts_provider) or not self.speak_tts_func:
             return
         voice_client = self.music_service.music_bot.voice_clients.get(self.guild_id)
         if voice_client and voice_client.is_connected():
-            await self.speak_tts_func(self.guild_id, voice_client.channel.id, response, 'piper')
+            await self.speak_tts_func(self.guild_id, voice_client.channel.id, response, tts_provider)
 
     def _start_health_monitor(self) -> None:
         if self._health_monitor_started:

@@ -50,6 +50,13 @@ class TestWhisperServerHealth:
         assert response.status_code == 200
         assert response.get_json() == {"status": "ok", "provider": "local"}
 
+    @pytest.mark.parametrize("provider", ["xai", "grok"])
+    def test_health_reports_local_when_xai_selected(self, provider):
+        module = _load_whisper_server({"OPENAI_API_KEY": "sk-test", "WHISPER_PROVIDER": provider})
+        with patch.object(module, "whisper", MagicMock()):
+            response = module.app.test_client().get("/health")
+        assert response.get_json() == {"status": "ok", "provider": "local"}
+
     def test_health_503_when_no_backend(self):
         module = _load_whisper_server({})
         with patch.object(module, "whisper", None):

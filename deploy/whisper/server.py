@@ -29,6 +29,7 @@ app = Flask(__name__)
 logger = logging.getLogger(__name__)
 
 OPENAI_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
+FORCE_LOCAL_WHISPER = (os.getenv("WHISPER_PROVIDER") or "").strip().lower() in ("xai", "grok")
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "base")
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", DEFAULT_WHISPER_LANGUAGE)
 WHISPER_PORT = int(os.getenv("WHISPER_PORT", "5002"))
@@ -47,7 +48,7 @@ _transcribe_lock = threading.Lock()
 
 
 def _use_openai_api() -> bool:
-    return bool(OPENAI_API_KEY)
+    return bool(OPENAI_API_KEY) and not FORCE_LOCAL_WHISPER
 
 
 def _get_openai_client():
@@ -155,6 +156,8 @@ def transcribe():
 if __name__ == "__main__":
     if _use_openai_api():
         logger.info("Whisper sidecar using OpenAI Whisper API (whisper-1)")
+    elif FORCE_LOCAL_WHISPER:
+        logger.info("WHISPER_PROVIDER is xAI; using local openai-whisper model %s", WHISPER_MODEL_NAME)
     else:
         logger.warning(
             "OPENAI_API_KEY not set; falling back to local openai-whisper model %s",

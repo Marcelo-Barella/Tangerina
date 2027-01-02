@@ -275,8 +275,8 @@ def create_flask_app(
             return jsonify({'error': 'text is required'}), 400
 
         provider = (request_data.get('provider') or 'piper').lower()
-        if provider == 'elevenlabs':
-            return jsonify({'error': 'elevenlabs preview is not supported'}), 400
+        if provider in ('elevenlabs', 'xai'):
+            return jsonify({'error': f'{provider} preview is not supported'}), 400
         if provider not in tts_providers or not tts_providers[provider]:
             return jsonify({'error': f'TTS provider {provider!r} is not configured'}), 503
 
