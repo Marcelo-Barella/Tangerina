@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import json
 import re
@@ -80,7 +81,7 @@ def build_tools_schema() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "SEND_Mensagem",
-                "description": "Envia uma mensagem de texto no canal Discord. Esta é a ÚNICA ferramenta permitida para enviar respostas ao usuário.",
+                "description": "Envia uma mensagem de texto em outro canal Discord. Não use para responder no canal atual: a resposta é entregue automaticamente.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -329,7 +330,7 @@ def normalize_context(context: Optional[List[Dict]]) -> List[Dict]:
     if not context:
         return []
     return [
-        {"role": "user", "content": item.get("content", "").strip()}
+        {"role": "assistant" if item.get("role") == "assistant" else "user", "content": item.get("content", "").strip()}
         for item in context[-10:]
         if isinstance(item, dict) and isinstance(item.get("content"), str) and item.get("content", "").strip()
     ]
@@ -341,9 +342,13 @@ def load_tangerina_persona() -> str:
         return DEFAULT_PERSONA_FALLBACK
     try:
         with open(persona_path, "r", encoding="utf-8") as f:
-            return f.read()
+            persona = f.read()
     except OSError:
         return DEFAULT_PERSONA_FALLBACK
+    if not persona.strip():
+        logger.warning(f"{persona_path} is empty; using the default persona")
+        return DEFAULT_PERSONA_FALLBACK
+    return persona
 
 
 def build_system_text(persona_context: str) -> str:
@@ -581,7 +586,7 @@ class BaseChatbot(ABC):
             return {"success": False, "error": "Query cannot be empty"}
         
         try:
-            result = self.web_search_service.search(query)
+            result = await asyncio.to_thread(self.web_search_service.search, query)
             return result if result.get("success") else {"success": False, "error": result.get("error", "Search failed"), "results": []}
         except Exception as e:
             logger.error(f"Web search error: {e}")
