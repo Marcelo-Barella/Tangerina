@@ -5,6 +5,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      args:
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-false}
     container_name: tangerina-bot
     restart: unless-stopped
     env_file:
@@ -110,6 +112,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: test
     container_name: tangerina-test
     environment:
       - PYTHONPATH=/app
@@ -137,6 +140,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: test
     container_name: tangerina-test-unit
     environment:
       - PYTHONPATH=/app
@@ -154,6 +158,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: test
     container_name: tangerina-test-integration
     environment:
       - PYTHONPATH=/app
@@ -171,6 +176,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: test
     container_name: tangerina-test-watch
     environment:
       - PYTHONPATH=/app

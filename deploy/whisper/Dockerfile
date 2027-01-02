@@ -1,21 +1,31 @@
+FROM python:3.11-slim AS builder
+
+ENV PATH=/opt/venv/bin:$PATH \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+COPY deploy/install-cpu-torch.sh /usr/local/bin/install-cpu-torch
+
+RUN python -m venv /opt/venv && \
+    sh /usr/local/bin/install-cpu-torch whisper && \
+    pip install flask openai
+
 FROM python:3.11-slim
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=builder /opt/venv /opt/venv
+
+ENV PATH=/opt/venv/bin:$PATH
 ENV PYTHONPATH=/app
 ENV XDG_CACHE_HOME=/app/.cache
 ENV WHISPER_MODEL=base
 ENV WHISPER_LANGUAGE=pt
-
-RUN pip install --no-cache-dir \
-    flask \
-    openai \
-    openai-whisper
 
 COPY features/__init__.py /app/features/__init__.py
 COPY features/voice_perf.py /app/features/voice_perf.py
