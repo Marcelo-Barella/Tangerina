@@ -203,8 +203,8 @@ def test_rollover_splits_at_quietest_frame_without_loss(monkeypatch):
 def test_unmapped_frames_are_replayed_for_their_ssrc():
     capture = UtteranceCapture({})
     for index in range(UNMAPPED_FRAMES + 5):
-        capture.hold_unmapped(11, SPEECH, 100.0 + index * FRAME_SEC)
-    capture.hold_unmapped(12, SPEECH, 101.0)
+        capture.hold_unmapped(11, SPEECH, 100.0 + index * FRAME_SEC, False)
+    capture.hold_unmapped(12, SPEECH, 101.0, False)
     speaker = capture.push(_member(), SPEECH, 101.1, False, 11)
     assert len(speaker.frames) == UNMAPPED_FRAMES + 1
     assert capture.push(_member(8), QUIET, 101.1, False, 13) is None
@@ -212,8 +212,18 @@ def test_unmapped_frames_are_replayed_for_their_ssrc():
 
 def test_stale_unmapped_frames_are_discarded():
     capture = UtteranceCapture({})
-    capture.hold_unmapped(11, SPEECH, 100.0)
+    capture.hold_unmapped(11, SPEECH, 100.0, False)
     assert capture.push(_member(), QUIET, 110.0, False, 11) is None
+
+
+@pytest.mark.parametrize("held_during_chime", [True, False])
+def test_unmapped_frames_keep_their_own_chime_state(held_during_chime):
+    sink = _sink()
+    sink._chime_guard_until = float("inf") if held_during_chime else 0.0
+    sink.write(None, _data(SPEECH))
+    sink._chime_guard_until = 0.0 if held_during_chime else float("inf")
+    sink.write(_member(), _data(QUIET))
+    assert sink._capture.take(_member()).overlaps_chime is held_during_chime
 
 
 def test_sink_ignores_unusable_unmapped_frames():

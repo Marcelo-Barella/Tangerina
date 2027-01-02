@@ -165,15 +165,15 @@ class UtteranceCapture:
     def __init__(self, buffers: Dict[int, List[bytes]]) -> None:
         self._buffers = buffers
         self._speakers: Dict[int, SpeakerCapture] = {}
-        self._unmapped: Dict[int, Deque[Tuple[bytes, float]]] = {}
+        self._unmapped: Dict[int, Deque[Tuple[bytes, float, bool]]] = {}
         self._lock = threading.Lock()
 
-    def hold_unmapped(self, ssrc: int, pcm: bytes, now: float) -> None:
+    def hold_unmapped(self, ssrc: int, pcm: bytes, now: float, overlaps_chime: bool) -> None:
         with self._lock:
             held = self._unmapped.get(ssrc)
             if held is None:
                 held = self._unmapped[ssrc] = deque(maxlen=UNMAPPED_FRAMES)
-            held.append((pcm, now))
+            held.append((pcm, now, overlaps_chime))
 
     def push(self, member: Any, pcm: bytes, now: float, overlaps_chime: bool, ssrc: Optional[int]) -> Optional[SpeakerCapture]:
         with self._lock:
@@ -186,8 +186,8 @@ class UtteranceCapture:
             if self._unmapped:
                 held_frames = self._unmapped.pop(ssrc, ())
                 if held_frames and now - held_frames[-1][1] < END_SILENCE_SEC:
-                    for held, held_at in held_frames:
-                        started = speaker.push(held, held_at, overlaps_chime) or started
+                    for held, held_at, held_overlaps_chime in held_frames:
+                        started = speaker.push(held, held_at, held_overlaps_chime) or started
             started = speaker.push(pcm, now, overlaps_chime) or started
             return speaker if started else None
 

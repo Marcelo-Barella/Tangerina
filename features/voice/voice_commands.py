@@ -218,7 +218,8 @@ class VoiceCommandSink(BaseSink):
             return
         if getattr(packet, 'decrypted_data', None) == OPUS_SILENCE:
             return
-        self._capture.hold_unmapped(ssrc, pcm, time.monotonic())
+        now = time.monotonic()
+        self._capture.hold_unmapped(ssrc, pcm, now, now < self._chime_guard_until)
 
     def _start_utterance_watch(self, speaker: SpeakerCapture) -> None:
         if not hasattr(self, 'music_bot_ref'):
