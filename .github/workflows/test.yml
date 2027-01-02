@@ -109,3 +109,57 @@ jobs:
         name: coverage-report-${{ matrix.python-version }}
         path: htmlcov/
         retention-days: 7
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Validate production compose
+      run: |
+        printf 'WHISPER_PROVIDER=xai\nWHISPER_CPU_LIMIT=1.5\n' > .env
+        compose="docker compose -f docker-compose.prod.yaml"
+        $compose --profile '*' config --quiet
+        test "$($compose config --services | sort | xargs)" = "piper-tts tangerina-bot whisper-asr"
+        $compose config --format json > resolved.json
+        jq -e '.services["tangerina-bot"].environment.WHISPER_PROVIDER == "xai"' resolved.json
+        jq -e '.services["whisper-asr"].cpus == 1.5' resolved.json
+        jq -e '[.services[].ports[].host_ip] | length == 3 and all(. == "127.0.0.1")' resolved.json
+        jq -e '.services["tangerina-bot"].environment | .PIPER_API_URL == "http://piper-tts:5001" and .WHISPER_API_URL == "http://whisper-asr:5002"' resolved.json
+
+    - name: Validate fallback settings passthrough
+      run: |
+        cat > .env <<'ENV'
+        MODEL_PROVIDER=xai
+        TTS_PROVIDER=xai
+        WHISPER_PROVIDER=xai
+        XAI_API_KEY=ci-xai
+        XAI_BASE_URL=http://127.0.0.1:9/v1
+        XAI_MODEL=ci-model
+        XAI_STT_MODEL=ci-stt
+        XAI_TTS_VOICE=ci-voice
+        ZHIPU_API_KEY=ci-zhipu
+        GEMINI_API_KEY=ci-gemini
+        OPENAI_API_KEY=ci-openai
+        OPENAI_MODEL=ci-openai-model
+        WHISPER_API_URL=http://ci-whisper:5002
+        WHISPER_MODEL=small
+        WHISPER_LANGUAGE=en
+        WHISPER_TRANSCRIPTION_TIMEOUT=20
+        PIPER_API_URL=http://ci-piper:5001
+        ENV
+        docker compose -f docker-compose.prod.yaml config --format json > resolved.json
+        jq -e --rawfile env .env '.services["tangerina-bot"].environment as $bot | [$env | split("\n")[] | select(. != "") | capture("(?<k>[^=]+)=(?<v>.*)") | $bot[.k] == .v] | all' resolved.json
+
+    - name: Validate isolated test compose
+      run: |
+        export COMPOSE_PROJECT_NAME=tangerina COMPOSE_FILE=docker-compose.prod.yaml
+        docker compose --project-name tangerina-test --file deploy/docker-compose.test.yml config --format json > tests.json
+        jq -e '.name == "tangerina-test"' tests.json
+        jq -e '(.volumes // {}) == {}' tests.json
+        jq -e '[(.networks // {})[].name] | all(startswith("tangerina-test_"))' tests.json
+        jq -e '[.services | keys[]] | length > 0 and all(startswith("tangerina-test"))' tests.json
+        jq -e '[.services[] | (.container_name, .ports)] | all(. == null)' tests.json
