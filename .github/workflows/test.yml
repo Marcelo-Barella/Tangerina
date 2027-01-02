@@ -73,7 +73,7 @@ jobs:
         files: junit.xml
         check_name: Test Results (Python ${{ matrix.python-version }})
         report_individual_runs: true
-        fail_on: errors
+        fail_on: "test failures"
 
     - name: Generate test summary
       if: always()
