@@ -279,11 +279,15 @@ class TestSTT:
     @pytest.mark.parametrize("failure", [(503, b"down"), (200, b"nope"), requests.exceptions.ConnectionError()])
     async def test_errors_return_none(self, http, failure):
         http.replies.append(failure)
-        assert await _sink()._transcribe_audio(io.BytesIO(b"RIFF")) is None
+        sink = _sink()
+        sink._transcribe_sidecar = AsyncMock(return_value=None)
+        assert await sink._transcribe_audio(io.BytesIO(b"RIFF")) is None
 
     async def test_missing_key_sends_nothing(self, http, monkeypatch):
         monkeypatch.delenv("XAI_API_KEY")
-        assert await _sink()._transcribe_audio(io.BytesIO(b"RIFF")) is None
+        sink = _sink()
+        sink._transcribe_sidecar = AsyncMock(return_value=None)
+        assert await sink._transcribe_audio(io.BytesIO(b"RIFF")) is None
         assert not http.requests
 
 
