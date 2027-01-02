@@ -11,7 +11,7 @@ DAVE_MAGIC_MARKER = b"\xfa\xfa"
 DAVE_MIN_FRAME_BYTES = 11
 PASSTHROUGH_EXPIRY_SEC = 10
 WARNING_INTERVAL = 250
-PROBLEM_COUNTERS = ("dave_failed", "dave_not_ready", "dave_unknown_user", "decode_recovered")
+PROBLEM_COUNTERS = ("dave_failed", "dave_not_ready", "dave_unknown_user", "decode_recovered", "decode_failed")
 COUNTER_NAMES = ("dave_decrypted", "dave_passthrough", *PROBLEM_COUNTERS, "gap_skipped")
 
 
@@ -77,6 +77,28 @@ def _dave_state(voice_client: Any) -> Tuple[Any, int]:
     return getattr(connection, "dave_session", None), getattr(connection, "dave_protocol_version", 0)
 
 
+def _record_decrypted(stats: ReceiveStats, version: int) -> None:
+    if stats.record("dave_decrypted") == 1:
+        logger.info("DAVE decryption active on voice receive (protocol %s)", version)
+
+
+def _decrypt_unmapped_frame(session: Any, version: int, ssrc: int, frame: bytes, stats: ReceiveStats) -> bytes:
+    import davey
+
+    if not is_dave_frame(frame):
+        stats.record("dave_passthrough")
+        return frame
+    for member_id in session.get_user_ids():
+        try:
+            plaintext = session.decrypt(member_id, davey.MediaType.audio, bytes(frame))
+        except ValueError:
+            continue
+        _record_decrypted(stats, version)
+        return plaintext
+    stats.record_problem("dave_unknown_user", ssrc, "no user mapped to ssrc")
+    return OPUS_SILENCE
+
+
 def decrypt_dave_frame(voice_client: Any, ssrc: int, frame: bytes, stats: ReceiveStats) -> bytes:
     if not frame:
         return OPUS_SILENCE
@@ -94,8 +116,7 @@ def decrypt_dave_frame(voice_client: Any, ssrc: int, frame: bytes, stats: Receiv
         return OPUS_SILENCE
     user_id = voice_client._get_id_from_ssrc(ssrc)
     if user_id is None:
-        stats.record_problem("dave_unknown_user", ssrc, "no user mapped to ssrc")
-        return OPUS_SILENCE
+        return _decrypt_unmapped_frame(session, version, ssrc, frame, stats)
     import davey
 
     try:
@@ -109,8 +130,7 @@ def decrypt_dave_frame(voice_client: Any, ssrc: int, frame: bytes, stats: Receiv
     if not encrypted:
         stats.record("dave_passthrough")
         return plaintext
-    if stats.record("dave_decrypted") == 1:
-        logger.info("DAVE decryption active on voice receive (protocol %s)", version)
+    _record_decrypted(stats, version)
     return plaintext
 
 

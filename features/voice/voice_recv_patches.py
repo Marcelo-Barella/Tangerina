@@ -171,14 +171,19 @@ def apply_voice_recv_patches() -> None:
             try:
                 return original_decode(self, packet)
             except OpusError as exc:
-                _record_stat(self, "decode_recovered", str(exc))
-                return packet, _decode_plc(self._decoder) or b""
+                plc = _decode_plc(self._decoder)
+                _record_stat(self, "decode_recovered" if plc else "decode_failed", str(exc))
+                return packet, plc or b""
         try:
             pcm = self._decoder.decode(packet.decrypted_data, fec=False)
             return packet, pcm
         except OpusError as exc:
+            try:
+                pcm = _recover_opus_decode(self._decoder, packet.decrypted_data, exc, getattr(self, "ssrc", "?"))
+            except OpusError:
+                _record_stat(self, "decode_failed", str(exc))
+                raise
             _record_stat(self, "decode_recovered", str(exc))
-            pcm = _recover_opus_decode(self._decoder, packet.decrypted_data, exc, getattr(self, "ssrc", "?"))
             return packet, pcm
 
     _decode_packet_resilient._tangerina_patched = True

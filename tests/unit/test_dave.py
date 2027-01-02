@@ -138,6 +138,7 @@ def _session(**overrides):
     values.update(overrides)
     session = MagicMock(**values)
     session.decrypt.return_value = FRAME
+    session.get_user_ids.return_value = []
     return session
 
 
@@ -165,6 +166,13 @@ class TestTransitions:
         dave.log_receive_stats(client, 1)
         assert "dave_decrypted=2" in caplog.text
         assert peer.decrypt(BOT_ID, davey.MediaType.audio, state.dave_session.encrypt_opus(FRAME)) == FRAME
+
+    async def test_frame_before_ssrc_mapping_is_decrypted(self):
+        _, state, peer = await _welcome_bot(0)
+        stats = dave.ReceiveStats()
+        client = _client(state.dave_session, user_id=None)
+        assert dave.decrypt_dave_frame(client, SSRC, peer.encrypt_opus(FRAME), stats) == FRAME
+        assert stats.take_window()["dave_decrypted"] == 1
 
     async def test_own_commit_installs_keys(self):
         websocket, state = await _gateway()
@@ -283,8 +291,13 @@ class TestReceive:
         assert frame == dave.OPUS_SILENCE and counts["dave_not_ready"] == 1
 
     def test_unknown_user_dropped(self):
-        frame, counts = self._decrypt(_client(_session(), user_id=None), SEALED)
+        session = _session()
+        session.get_user_ids.return_value = [BOT_ID]
+        session.decrypt.side_effect = ValueError("NoDecryptorForUser")
+        frame, counts = self._decrypt(_client(session, user_id=None), SEALED)
         assert frame == dave.OPUS_SILENCE and counts["dave_unknown_user"] == 1
+        frame, counts = self._decrypt(_client(session, user_id=None), FRAME)
+        assert frame == FRAME and counts["dave_passthrough"] == 1
 
     def test_silence_and_empty(self):
         session = _session()
@@ -351,6 +364,15 @@ class TestDecoder:
         decoder._decoder.decode.side_effect = [_opus_error(), b"plc"]
         assert decoder._decode_packet(rtp.FakePacket(SSRC, 1, 960))[1] == b"plc"
         assert decoder.router.reader.receive_stats.take_window()["decode_recovered"] == 1
+
+    def test_failed_recovery_is_counted_separately(self, decoder):
+        decoder.push_packet(_packet(2))
+        decoder._decoder.decode.side_effect = _opus_error()
+        assert decoder._decode_packet(rtp.FakePacket(SSRC, 1, 960))[1] == b""
+        with pytest.raises(OpusError):
+            decoder._decode_packet(_packet(3))
+        counts = decoder.router.reader.receive_stats.take_window()
+        assert counts["decode_failed"] == 2 and counts["decode_recovered"] == 0
 
     def test_gap_keeps_buffered_packets(self, decoder):
         assert decoder._get_next_packet(0) is None
