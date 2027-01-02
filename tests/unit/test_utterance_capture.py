@@ -210,6 +210,12 @@ def test_unmapped_frames_are_replayed_for_their_ssrc():
     assert capture.push(_member(8), QUIET, 101.1, False, 13) is None
 
 
+def test_stale_unmapped_frames_are_discarded():
+    capture = UtteranceCapture({})
+    capture.hold_unmapped(11, SPEECH, 100.0)
+    assert capture.push(_member(), QUIET, 110.0, False, 11) is None
+
+
 def test_sink_ignores_unusable_unmapped_frames():
     sink = _sink()
     sink.write(None, _data(SPEECH, opus=OPUS_SILENCE))
@@ -296,6 +302,7 @@ def test_missing_loop_is_logged(caplog):
     sink.bot = SimpleNamespace(loop=None)
     sink.write(_member(), _data(SPEECH))
     assert "No running event loop available to process speech" in caplog.text
+    assert sink.audio_buffers[7] == []
 
 
 async def test_delivery_error_is_logged(monkeypatch, caplog):

@@ -184,8 +184,10 @@ class UtteranceCapture:
                 speaker = self._speakers[member.id] = SpeakerCapture(member, frames)
             started = False
             if self._unmapped:
-                for held, held_at in self._unmapped.pop(ssrc, ()):
-                    started = speaker.push(held, held_at, overlaps_chime) or started
+                held_frames = self._unmapped.pop(ssrc, ())
+                if held_frames and now - held_frames[-1][1] < END_SILENCE_SEC:
+                    for held, held_at in held_frames:
+                        started = speaker.push(held, held_at, overlaps_chime) or started
             started = speaker.push(pcm, now, overlaps_chime) or started
             return speaker if started else None
 

@@ -227,6 +227,7 @@ class VoiceCommandSink(BaseSink):
         if loop and loop.is_running():
             asyncio.run_coroutine_threadsafe(self._watch_utterance(speaker), loop)
         else:
+            self._capture.take(speaker.member)
             logger.error("No running event loop available to process speech")
 
     async def _watch_utterance(self, speaker: SpeakerCapture) -> None:
