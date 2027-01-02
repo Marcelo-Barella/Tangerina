@@ -59,6 +59,12 @@ try:
 except ImportError:
     OpusError = Exception
 
+from features.voice.chimes import (
+    CHIME_CAPTURE_GUARD_SEC,
+    FALLING_CHIME,
+    RISING_CHIME,
+    play_chime,
+)
 from features.voice.openai_whisper_api import (
     DEFAULT_WHISPER_LANGUAGE,
     TRANSCRIPTION_TIMEOUT,
@@ -70,12 +76,6 @@ from features.voice.whisper_stt import (
     filter_transcript,
     log_clip_metrics,
     select_whisper_prompt,
-)
-from features.voice.chimes import (
-    CHIME_CAPTURE_GUARD_SEC,
-    FALLING_CHIME,
-    RISING_CHIME,
-    play_chime,
 )
 
 try:
