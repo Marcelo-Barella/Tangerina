@@ -9,6 +9,7 @@ from features.voice.openai_whisper_api import whisper_transcription_timeout
 from chatbot.xai_config import xai_fallback_reason
 from features.voice_perf import (
     VoiceStage,
+    apply_sidecar_model,
     tts_model,
     utterance_headers,
     voice_stage,
@@ -342,6 +343,7 @@ def create_flask_app(
             perf.finish(request_error)
             return jsonify({'error': str(request_error)}), 502
 
+        apply_sidecar_model(perf, response.headers)
         if response.status_code != 200:
             perf.finish(f'http_{response.status_code}')
             try:

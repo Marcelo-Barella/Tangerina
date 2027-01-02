@@ -8,7 +8,7 @@ import wave
 import struct
 import time
 from typing import Dict, Optional, Callable, Any, Set, List
-from collections import deque
+from collections import Counter
 import aiohttp
 import discord
 
@@ -16,14 +16,14 @@ logger = logging.getLogger(__name__)
 
 MIN_AUDIO_CHUNKS = 10
 MIN_PCM_BYTES = MIN_AUDIO_CHUNKS * 3840
-MIN_SPEECH_RMS = 300
 QUEUE_DISPLAY_LIMIT = 5
 VOLUME_MIN = 0
 VOLUME_MAX = 100
 OPUS_SILENCE = b'\xf8\xff\xfe'
 LISTENING_DURATION = 5.0
 CANCEL_KEYWORDS = ['cancel', 'cancelar', 'stop', 'parar', 'nevermind', 'esquece']
-AUDIO_BUFFER_MAXLEN = 150
+GLM_ASR_MAX_CLIP_SEC = 30.0
+LISTENING_BUSY_POLL_SEC = 0.25
 AUDIO_SAMPLE_RATE = 48000
 AUDIO_SAMPLE_WIDTH = 2
 AUDIO_CHANNELS = 1
@@ -65,6 +65,7 @@ from features.voice_perf import (
     record_provider_fallback,
     current_utterance_id,
     record_error,
+    record_sidecar_model,
     utterance_headers,
     utterance_scope,
     voice_stage,
@@ -94,6 +95,8 @@ from features.voice.whisper_stt import (
 )
 from features.voice.xai_stt import DEFAULT_XAI_STT_MODEL, transcribe_xai
 from features.voice.dave import log_receive_stats
+from features.voice.clip_splitter import transcribe_in_parts
+from features.voice.utterance_capture import SpeakerCapture, Utterance, UtteranceCapture
 
 try:
     import whisper
@@ -129,8 +132,10 @@ class VoiceCommandSink(BaseSink):
         self.bot = bot_instance
         self._voice_client = voice_client
         self.guild_id = guild_id
-        self.audio_buffers: Dict[int, deque] = {}
-        self.speaking_users: Set[int] = set()
+        self.audio_buffers: Dict[int, List[bytes]] = {}
+        self._capture = UtteranceCapture(self.audio_buffers)
+        self._utterances_in_flight: Counter = Counter()
+        self._delivery_tasks: Set[asyncio.Task] = set()
         self.zhipu_api_key = zhipu_api_key
         self.whisper_provider = whisper_provider
         self.whisper_model: Optional[Any] = None
@@ -159,7 +164,6 @@ class VoiceCommandSink(BaseSink):
         self._crypto_error_window_start = 0.0
         self._join_ready_task: Optional[asyncio.Task] = None
         self._chime_guard_until = 0.0
-        self._chime_overlap_users: Set[int] = set()
         self._end_chime_played: Set[int] = set()
         self._validate_provider_config()
 
@@ -182,13 +186,6 @@ class VoiceCommandSink(BaseSink):
         pcm = getattr(data, 'pcm', None)
         return pcm if pcm else None
 
-    def _has_speech_energy(self, pcm_audio: bytes) -> bool:
-        try:
-            import audioop
-            return audioop.rms(pcm_audio, 2) >= MIN_SPEECH_RMS
-        except (ImportError, AttributeError):
-            return True
-
     def _get_event_loop(self) -> Optional[asyncio.AbstractEventLoop]:
         if hasattr(self, 'music_bot_ref') and self.music_bot_ref and getattr(self.music_bot_ref, 'main_loop', None):
             return self.music_bot_ref.main_loop
@@ -203,6 +200,7 @@ class VoiceCommandSink(BaseSink):
 
     def write(self, user: Optional[discord.Member], data: Any) -> None:
         if user is None:
+            self._hold_unmapped_frame(data)
             return
         if not self._health_monitor_started:
             self._start_health_monitor()
@@ -212,11 +210,12 @@ class VoiceCommandSink(BaseSink):
                 return
             pcm = self._extract_pcm(data)
             if pcm:
-                if time.monotonic() < self._chime_guard_until:
-                    self._chime_overlap_users.add(user.id)
-                if user.id not in self.audio_buffers:
-                    self.audio_buffers[user.id] = deque(maxlen=AUDIO_BUFFER_MAXLEN)
-                self.audio_buffers[user.id].append(pcm)
+                now = time.monotonic()
+                speaker = self._capture.push(
+                    user, pcm, now, now < self._chime_guard_until, getattr(packet, 'ssrc', None),
+                )
+                if speaker is not None:
+                    self._start_utterance_watch(speaker)
                 self.last_audio_timestamps[user.id] = time.time()
         except OpusError as e:
             logger.error(f"OpusError in write() for user {user.id if user else None}: {e}")
@@ -226,30 +225,56 @@ class VoiceCommandSink(BaseSink):
             if "corrupted stream" in str(e).lower() or "opus" in str(e).lower():
                 self._schedule_listen_recovery()
 
-    if voice_recv:
-        @voice_recv.AudioSink.listener()
-        def on_voice_member_speaking_start(self, member: discord.Member) -> None:
-            self.speaking_users.add(member.id)
+    def _hold_unmapped_frame(self, data: Any) -> None:
+        packet = getattr(data, 'packet', None)
+        ssrc = getattr(packet, 'ssrc', None)
+        pcm = self._extract_pcm(data)
+        if not isinstance(ssrc, int) or not isinstance(pcm, bytes) or not pcm:
+            return
+        if getattr(packet, 'decrypted_data', None) == OPUS_SILENCE:
+            return
+        now = time.monotonic()
+        self._capture.hold_unmapped(ssrc, pcm, now, now < self._chime_guard_until)
 
-        @voice_recv.AudioSink.listener()
-        def on_voice_member_speaking_stop(self, member: discord.Member) -> None:
-            if member.id not in self.speaking_users:
+    def _start_utterance_watch(self, speaker: SpeakerCapture) -> None:
+        if not hasattr(self, 'music_bot_ref'):
+            return
+        loop = self._get_event_loop()
+        if loop and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._watch_utterance(speaker), loop)
+        else:
+            self._capture.take(speaker.member)
+            logger.error("No running event loop available to process speech")
+
+    async def _watch_utterance(self, speaker: SpeakerCapture) -> None:
+        while True:
+            utterance, remaining = self._capture.poll(speaker, time.monotonic())
+            if utterance is not None:
+                self._deliver_utterance(utterance)
+            if remaining <= 0:
                 return
-            self.speaking_users.remove(member.id)
-            if not hasattr(self, 'music_bot_ref'):
-                return
-            music_bot = self.music_bot_ref
-            loop = self._get_event_loop()
-            if loop and loop.is_running():
-                asyncio.run_coroutine_threadsafe(self.process_speech(member), loop)
-            else:
-                logger.error("No running event loop available to process speech")
+            await asyncio.sleep(remaining)
+
+    def _deliver_utterance(self, utterance: Utterance) -> None:
+        member_id = utterance.member.id
+        self._utterances_in_flight[member_id] += 1
+        task = asyncio.create_task(self.process_speech(utterance.member, utterance))
+        self._delivery_tasks.add(task)
+        task.add_done_callback(lambda done: self._finish_delivery(member_id, done))
+
+    def _finish_delivery(self, member_id: int, task: asyncio.Task) -> None:
+        self._delivery_tasks.discard(task)
+        self._utterances_in_flight[member_id] -= 1
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(f"Error delivering utterance for user {member_id}: {task.exception()}")
+
+    def _is_mid_utterance(self, member_id: int) -> bool:
+        return self._capture.is_active(member_id) or self._utterances_in_flight[member_id] > 0
 
     def begin_post_join_stt_gate(self) -> None:
         self._stt_accepting = False
         self._post_join_ignore_until = time.monotonic() + VOICE_STT_WARMUP_SEC
-        self.audio_buffers.clear()
-        self.speaking_users.clear()
+        self._capture.clear()
 
     def note_crypto_error(self) -> None:
         now = time.monotonic()
@@ -329,22 +354,22 @@ class VoiceCommandSink(BaseSink):
             logger.warning("Join-ready TTS error for guild %s: %s", self.guild_id, e)
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
 
-    async def process_speech(self, member: discord.Member) -> None:
+    async def process_speech(self, member: discord.Member, utterance: Optional[Utterance] = None) -> None:
         log_receive_stats(self._voice_client, self.guild_id)
+        utterance = utterance or self._capture.take(member)
         if not self._stt_accepting:
             return
-        if time.monotonic() < self._post_join_ignore_until:
+        if utterance is None:
             return
-        if member.id not in self.audio_buffers:
+        ended_at = time.monotonic() if utterance.ended_at is None else utterance.ended_at
+        if ended_at < self._post_join_ignore_until:
             return
-        audio_chunks = list(self.audio_buffers[member.id])
-        self.audio_buffers[member.id].clear()
-        overlaps_chime = member.id in self._chime_overlap_users
-        self._chime_overlap_users.discard(member.id)
+        audio_chunks = utterance.frames
+        overlaps_chime = utterance.overlaps_chime
         if len(audio_chunks) < MIN_AUDIO_CHUNKS:
             return
         combined_pcm = b''.join(audio_chunks)
-        if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
+        if len(combined_pcm) < MIN_PCM_BYTES or not utterance.has_speech():
             return
         if overlaps_chime and is_chime_echo(combined_pcm):
             return
@@ -569,6 +594,7 @@ class VoiceCommandSink(BaseSink):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, headers=utterance_headers(), data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
+                    record_sidecar_model(response.headers)
                     if response.status == 200:
                         result = await response.json()
                         text = result.get('text', '').strip()
@@ -586,7 +612,17 @@ class VoiceCommandSink(BaseSink):
             record_error(e)
             return None
 
-    async def _transcribe_zhipu(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
+    async def _transcribe_zhipu(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
+        text = await transcribe_in_parts(
+            self._transcribe_zhipu_clip,
+            audio_data,
+            whisper_prompt,
+            GLM_ASR_MAX_CLIP_SEC,
+            AUDIO_SAMPLE_RATE * AUDIO_SAMPLE_WIDTH * AUDIO_CHANNELS,
+        )
+        return text or None
+
+    async def _transcribe_zhipu_clip(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
         if not self.zhipu_api_key:
             record_error('missing_key')
             return None
@@ -603,8 +639,7 @@ class VoiceCommandSink(BaseSink):
                 async with session.post(url, headers=headers, data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
                     if response.status == 200:
                         result = await response.json()
-                        text = result.get('text', '')
-                        return text if text else None
+                        return result.get('text') or ''
                     error_text = await response.text()
                     logger.error(f"GLM-ASR-2512 transcription error: HTTP {response.status} - {error_text}")
                     record_error(f'http_{response.status}')
@@ -747,6 +782,8 @@ class VoiceCommandSink(BaseSink):
         await self._cancel_listening_task(member.id)
         async def listening_timeout():
             await asyncio.sleep(LISTENING_DURATION)
+            while self._is_mid_utterance(member.id):
+                await asyncio.sleep(LISTENING_BUSY_POLL_SEC)
             if self.listening_mode.get(member.id, False):
                 await self._deactivate_listening_mode(member)
         self.listening_tasks[member.id] = asyncio.create_task(listening_timeout())
@@ -828,8 +865,11 @@ class VoiceCommandSink(BaseSink):
                 perf.fail('not_configured')
             return
         voice_client = self.music_service.music_bot.voice_clients.get(self.guild_id)
-        if voice_client and voice_client.is_connected():
-            await self.speak_tts_func(self.guild_id, voice_client.channel.id, response, tts_provider)
+        if not voice_client or not voice_client.is_connected():
+            with voice_stage('playback', 'discord', text=response) as perf:
+                perf.fail('voice_disconnected')
+            return
+        await self.speak_tts_func(self.guild_id, voice_client.channel.id, response, tts_provider)
 
     def _start_health_monitor(self) -> None:
         if self._health_monitor_started:
@@ -956,8 +996,7 @@ class VoiceCommandSink(BaseSink):
                 self._reconnection_task.cancel()
             except Exception as e:
                 logger.warning(f"Error canceling reconnection task in cleanup: {e}")
-        self.audio_buffers.clear()
-        self.speaking_users.clear()
+        self._capture.clear()
         for task in list(self.listening_tasks.values()):
             if not task.done():
                 try:
