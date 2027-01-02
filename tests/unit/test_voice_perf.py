@@ -29,7 +29,7 @@ from features.voice_perf import (
 )
 from flask_routes import create_flask_app
 from tests.unit.test_whisper_server import _load_whisper_server
-from tests.unit.test_xai_provider import FakeHTTP, _text_reply
+from tests.unit.test_xai_provider import FakeHTTP, _text_reply, _tool_reply
 
 pytestmark = pytest.mark.unit
 
@@ -214,6 +214,7 @@ class TestFormat:
         (RuntimeError("xAI /stt request failed: ReadTimeout"), "timeout"),
         (requests.exceptions.ConnectionError("x"), "connection_error"),
         (type("ApiError", (Exception,), {"status_code": 429})("x"), "http_429"),
+        (RuntimeError("Not connected to voice."), "RuntimeError"),
         (KeyError("x"), "KeyError"),
     ])
     def test_short_error(self, error, expected):
@@ -367,13 +368,27 @@ class TestProviders:
         assert perf.records[0]["error"] == "http_502"
         assert perf.records[0]["model"] == ("whisper-1" if provider == "sidecar" else "glm-asr-2512")
 
+    async def test_llm_without_completion(self, perf, http):
+        chatbot = XAIChatbot(FAKE_KEY)
+        http.reply({"status": "completed", "output": []})
+        http.reply(_tool_reply("call-1", "MusicStop", '{"guild_id": 1}'))
+        http.reply({"status": "completed", "output": []})
+        with voice_stage("llm", "xai"):
+            await chatbot.generate_response_with_tools("oi")
+        with voice_stage("llm", "xai"):
+            await chatbot.generate_response_with_tools(
+                "para", guild_id=1, app_functions={"stop_music": AsyncMock(return_value={"success": True})},
+            )
+        assert [r["error"] for r in perf.records] == ["no_completion", "none"]
+
     async def test_elevenlabs(self, perf):
         with patch("features.tts.tts_handler.discord.FFmpegPCMAudio"), \
                 patch("features.tts.tts_handler.discord.PCMVolumeTransformer"):
-            await _speak("elevenlabs", {}, generate=MagicMock(return_value=b"mp3"), key="eleven-key")
+            await _speak("elevenlabs", {}, generate=MagicMock(return_value=b"m" * 16000), key="eleven-key")
         await _speak("elevenlabs", {})
         tts, playback, missing = perf.records
         assert (tts["provider"], tts["model"], tts["ok"]) == ("elevenlabs", "eleven_model", "true")
+        assert tts["audio_out_ms"] == playback["audio_in_ms"] == "1000"
         assert playback["utterance_id"] == tts["utterance_id"]
         assert missing["error"] == "missing_key"
 

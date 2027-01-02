@@ -90,7 +90,7 @@ def short_error(error: Union[BaseException, str]) -> str:
     lowered = f"{name} {message}".lower()
     if "timeout" in lowered or "timed out" in lowered:
         return "timeout"
-    if "connect" in lowered:
+    if "connection" in lowered or "connecterror" in lowered or "failed to connect" in lowered or "cannot connect" in lowered:
         return "connection_error"
     return name
 

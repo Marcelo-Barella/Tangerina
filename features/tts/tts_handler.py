@@ -19,6 +19,7 @@ from features.voice_perf import (
 logger = logging.getLogger(__name__)
 
 ELEVEN_CLEANUP_DELAY = 20
+ELEVEN_BYTES_PER_MS = 16
 MIXED_AUDIO_DELAY = 0.3
 MUSIC_VOLUME_REDUCED = 0.2
 ELEVEN_MIXED_VOLUME = 0.5
@@ -207,7 +208,7 @@ async def _timed_tts(provider: str, model: Optional[str], text: str, generate):
     fallback_reason = xai_fallback_reason('TTS_PROVIDER') if provider == 'piper' else None
     with voice_stage('tts', provider, model, text=text, fallback_reason=fallback_reason) as perf:
         audio = await generate
-        perf.audio_out_ms = wav_duration_ms(audio)
+        perf.audio_out_ms = len(audio) // ELEVEN_BYTES_PER_MS if isinstance(audio, bytes) else wav_duration_ms(audio)
     playback = VoiceStage('playback', 'discord', audio_in_ms=perf.audio_out_ms, text=text)
     playback.utterance_id = perf.utterance_id
     return audio, playback

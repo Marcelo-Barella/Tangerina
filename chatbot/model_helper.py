@@ -924,12 +924,12 @@ class BaseChatbot(ABC):
                 return "Deu ruim aqui do meu lado. Tenta de novo em instantes.", tool_calls_executed
         
         logger.warning(f"Exceeded maximum iterations ({max_iterations}) without completion")
-        record_error("no_completion")
         if tool_calls_executed:
             action_reply = derive_action_reply(tool_calls_executed)
             if action_reply:
                 return action_reply, tool_calls_executed
             return resolve_tool_response(tool_calls_executed), tool_calls_executed
+        record_error("no_completion")
         return "Tive um problema pra responder agora. Tenta de novo?", tool_calls_executed
 
     async def generate_response(self, message: str, context: Optional[List[Dict]] = None) -> str:

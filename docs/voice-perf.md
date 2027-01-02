@@ -29,7 +29,7 @@ Fallback and sidecar lines:
 - `wake` follows `stt` because the wake word is matched in the transcript.
 - `latency_ms` is the time spent in the stage. For `llm` it includes memory lookups. For `playback` it ends when audio starts playing.
 - `text_len` is the transcript length for `stt` and `wake`, and the reply length for the other stages.
-- `audio_in_ms` is the duration of audio entering a stage. `audio_out_ms` appears only on `tts` and is the duration of the generated audio.
+- `audio_in_ms` is the duration of audio entering a stage. `audio_out_ms` appears only on `tts` and is the duration of the generated audio, estimated from the 128 kbps MP3 size for ElevenLabs.
 - `model` is the voice id for xAI TTS, which has no model parameter. For sidecar providers the bot reports the model from its own environment, and the sidecar line reports the model it ran.
 - `fallback_reason` values: `missing_key`, `unknown_provider`, `model_error`, `mixing_failed`. When xAI falls back to the Whisper sidecar, the bot line carries `missing_key`. The sidecar line carries it only when the sidecar itself lacks `OPENAI_API_KEY` outside xAI mode.
 - `error` is a short code such as `http_429`, `timeout`, `connection_error`, `not_configured` or an exception class name. Lines carry no keys, auth headers or message text.
