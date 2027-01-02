@@ -12,7 +12,8 @@ MAX_SPLIT_WORDS = 3
 MIN_SPLIT_PART_LENGTH = 2
 
 LOOSE_ALIASES = frozenset({"angelina", "anjelina", "angelino", "angerina", "anjerina"})
-GREETINGS = frozenset({"oi", "oie", "ola", "ei", "hey", "hei", "eai", "iai", "alo", "fala", "salve"})
+GREETINGS = frozenset({"oi", "oie", "ola", "ei", "hey", "hei", "eai", "e ai", "iai", "i ai", "alo", "fala", "salve"})
+MAX_GREETING_WORDS = 2
 
 _WORD_RE = re.compile(r"[\w\u0300-\u036f]+")
 _SPLIT_GAP_RE = re.compile(r"[\s-]+")
@@ -94,14 +95,29 @@ def _match_end(text: str, tokens: List[re.Match], words: List[str], start: int, 
     return best[1] if best else None
 
 
+def _exact_match_end(token: re.Match, word: str) -> int:
+    normalized_end = word.index(WAKE_WORD) + len(WAKE_WORD)
+    raw = token.group()
+    offset = 0
+    while len(_normalize(raw[:offset])) < normalized_end:
+        offset += 1
+    while offset < len(raw) and unicodedata.combining(raw[offset]):
+        offset += 1
+    return token.start() + offset
+
+
+def _is_near_start(words: List[str], index: int) -> bool:
+    return index == 0 or (index <= MAX_GREETING_WORDS and " ".join(words[:index]) in GREETINGS)
+
+
 def command_after_wake_word(text: str) -> Optional[str]:
     tokens = list(_WORD_RE.finditer(text))
     words = [_normalize(token.group()) for token in tokens]
-    for index, word in enumerate(words):
+    for token, word in zip(tokens, words):
         if WAKE_WORD in word:
-            return _LEADING_SEPARATORS_RE.sub("", text[tokens[index].end():]).strip()
+            return _LEADING_SEPARATORS_RE.sub("", text[_exact_match_end(token, word):]).strip()
     for index in range(len(tokens)):
-        near_start = index == 0 or (index == 1 and words[0] in GREETINGS)
+        near_start = _is_near_start(words, index)
         end = _match_end(text, tokens, words, index, near_start)
         if end is not None:
             return _LEADING_SEPARATORS_RE.sub("", text[end:]).strip()

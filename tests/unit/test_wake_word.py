@@ -122,6 +122,15 @@ class TestMatching:
         assert command_after_wake_word(f"{heard}: toca Legião Urbana") == "toca Legião Urbana"
         assert command_after_wake_word(f"agora {heard} volume 50") == "volume 50"
 
+    @pytest.mark.parametrize("greeting", ["E aí", "eai", "I aí"])
+    def test_loose_match_after_two_word_greeting(self, greeting):
+        assert command_after_wake_word(f"{greeting}, Angelina, pula") == "pula"
+        assert command_after_wake_word(f"{greeting}, vi Angelina") is None
+
+    @pytest.mark.parametrize("heard", ["tangerinatoca", "Tângerinatoca", "Tangerina\u0301toca"])
+    def test_glued_command_is_kept(self, heard):
+        assert command_after_wake_word(f"{heard} música") == "toca música"
+
     def test_exact_match_wins_over_earlier_alias(self):
         assert command_after_wake_word("Angelina falou com Tangerina pausa") == "pausa"
 
