@@ -60,6 +60,13 @@ try:
 except ImportError:
     OpusError = Exception
 
+from features.voice.chimes import (
+    CHIME_CAPTURE_GUARD_SEC,
+    FALLING_CHIME,
+    RISING_CHIME,
+    is_chime_echo,
+    play_chime,
+)
 from features.voice.openai_whisper_api import (
     DEFAULT_WHISPER_LANGUAGE,
     TRANSCRIPTION_TIMEOUT,
@@ -137,6 +144,9 @@ class VoiceCommandSink(BaseSink):
         self._crypto_error_count = 0
         self._crypto_error_window_start = 0.0
         self._join_ready_task: Optional[asyncio.Task] = None
+        self._chime_guard_until = 0.0
+        self._chime_overlap_users: Set[int] = set()
+        self._end_chime_played: Set[int] = set()
         self._validate_provider_config()
 
     def _validate_provider_config(self) -> None:
@@ -188,6 +198,8 @@ class VoiceCommandSink(BaseSink):
                 return
             pcm = self._extract_pcm(data)
             if pcm:
+                if time.monotonic() < self._chime_guard_until:
+                    self._chime_overlap_users.add(user.id)
                 if user.id not in self.audio_buffers:
                     self.audio_buffers[user.id] = deque(maxlen=AUDIO_BUFFER_MAXLEN)
                 self.audio_buffers[user.id].append(pcm)
@@ -313,11 +325,16 @@ class VoiceCommandSink(BaseSink):
             return
         audio_chunks = list(self.audio_buffers[member.id])
         self.audio_buffers[member.id].clear()
+        overlaps_chime = member.id in self._chime_overlap_users
+        self._chime_overlap_users.discard(member.id)
         if len(audio_chunks) < MIN_AUDIO_CHUNKS:
             return
         combined_pcm = b''.join(audio_chunks)
         if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
             return
+        if overlaps_chime and is_chime_echo(combined_pcm):
+            return
+        self._play_end_of_utterance_chime(member.id)
         try:
             audio_data = self._combine_audio_chunks(audio_chunks)
             metrics = compute_clip_metrics(
@@ -346,10 +363,12 @@ class VoiceCommandSink(BaseSink):
                 return
             text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
             if not text:
+                self._end_chime_played.discard(member.id)
                 return
             logger.info(f"Transcribed from {member.display_name}: {text}")
             await self._route_speech(member, text)
         except Exception as e:
+            self._end_chime_played.discard(member.id)
             logger.error(f"Error processing speech from {member.display_name}: {e}")
 
     async def _route_speech(self, member: discord.Member, text: str) -> None:
@@ -642,6 +661,19 @@ class VoiceCommandSink(BaseSink):
             except asyncio.CancelledError:
                 pass
 
+    def _play_chime(self, chime: bytes) -> None:
+        try:
+            if play_chime(self._voice_client, chime):
+                self._chime_guard_until = time.monotonic() + CHIME_CAPTURE_GUARD_SEC
+        except Exception as e:
+            logger.warning("Failed to play chime for guild %s: %s", self.guild_id, e)
+
+    def _play_end_of_utterance_chime(self, member_id: int) -> None:
+        if not self.listening_mode.get(member_id, False) or member_id in self._end_chime_played:
+            return
+        self._end_chime_played.add(member_id)
+        self._play_chime(FALLING_CHIME)
+
     async def _activate_listening_mode(self, member: discord.Member) -> None:
         current_volume = await self._get_current_volume()
         if current_volume is None:
@@ -651,6 +683,8 @@ class VoiceCommandSink(BaseSink):
         self.listening_mode[member.id] = True
         await self.music_service.set_volume(self.guild_id, LISTENING_VOLUME)
         logger.info(f"Activated listening mode for {member.display_name}, volume lowered to {LISTENING_VOLUME}")
+        self._end_chime_played.discard(member.id)
+        self._play_chime(RISING_CHIME)
         await self._cancel_listening_task(member.id)
         async def listening_timeout():
             await asyncio.sleep(LISTENING_DURATION)
