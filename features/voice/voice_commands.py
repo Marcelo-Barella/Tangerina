@@ -356,9 +356,10 @@ class VoiceCommandSink(BaseSink):
         utterance = utterance or self._capture.take(member)
         if not self._stt_accepting:
             return
-        if time.monotonic() < self._post_join_ignore_until:
-            return
         if utterance is None:
+            return
+        ended_at = time.monotonic() if utterance.ended_at is None else utterance.ended_at
+        if ended_at < self._post_join_ignore_until:
             return
         audio_chunks = utterance.frames
         overlaps_chime = utterance.overlaps_chime
@@ -604,13 +605,14 @@ class VoiceCommandSink(BaseSink):
             return None
 
     async def _transcribe_zhipu(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
-        return await transcribe_in_parts(
+        text = await transcribe_in_parts(
             self._transcribe_zhipu_clip,
             audio_data,
             whisper_prompt,
             GLM_ASR_MAX_CLIP_SEC,
             AUDIO_SAMPLE_RATE * AUDIO_SAMPLE_WIDTH * AUDIO_CHANNELS,
         )
+        return text or None
 
     async def _transcribe_zhipu_clip(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
         if not self.zhipu_api_key:
@@ -629,8 +631,7 @@ class VoiceCommandSink(BaseSink):
                 async with session.post(url, headers=headers, data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
                     if response.status == 200:
                         result = await response.json()
-                        text = result.get('text', '')
-                        return text if text else None
+                        return result.get('text') or ''
                     error_text = await response.text()
                     logger.error(f"GLM-ASR-2512 transcription error: HTTP {response.status} - {error_text}")
                     record_error(f'http_{response.status}')

@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import struct
+import time
 import wave
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -201,6 +202,18 @@ def test_rollover_splits_at_quietest_frame_without_loss(monkeypatch):
     assert capture.take(_member()).frames == frames[80:]
 
 
+def test_rollover_waits_while_speaker_may_have_stopped(monkeypatch):
+    monkeypatch.setattr(utterance_capture, "ROLLOVER_SEC", 1.0)
+    capture = UtteranceCapture({})
+    speaker = capture.push(_member(), _speech(0), 100.0, False, 11)
+    for index in range(1, 60):
+        capture.push(_member(), _speech(index), 100.0 + index * FRAME_SEC, False, 11)
+    utterance, remaining = capture.poll(speaker, 101.5)
+    assert utterance is None and remaining > 0
+    utterance, _ = capture.poll(speaker, 102.0)
+    assert len(utterance.frames) == 60
+
+
 def test_unmapped_frames_are_replayed_for_their_ssrc():
     capture = UtteranceCapture({})
     for index in range(UNMAPPED_FRAMES + 5):
@@ -290,6 +303,19 @@ async def test_gated_utterance_is_dropped(monkeypatch):
     assert sink.audio_buffers[7] == []
 
 
+async def test_speech_that_ended_inside_join_gate_is_dropped(monkeypatch):
+    sink = _live_sink(monkeypatch)
+    for _ in range(20):
+        sink.write(_member(), _data(SPEECH))
+    sink._post_join_ignore_until = time.monotonic() + 0.05
+    await _settle(sink)
+    sink._transcribe_audio.assert_not_awaited()
+    for _ in range(20):
+        sink.write(_member(), _data(SPEECH))
+    await _settle(sink)
+    sink._transcribe_audio.assert_awaited_once()
+
+
 async def test_cleared_capture_ends_watch(monkeypatch):
     sink = _live_sink(monkeypatch)
     sink.write(_member(), _data(SPEECH))
@@ -374,7 +400,7 @@ def test_split_wav_leaves_short_clip_alone():
 
 
 async def test_transcribe_in_parts_joins_text():
-    transcribe = AsyncMock(side_effect=["Tangerina,", None, "toca"])
+    transcribe = AsyncMock(side_effect=["Tangerina,", "", "toca"])
     text = await transcribe_in_parts(transcribe, _long_clip(11, 4), "p", 5.0, 96000)
     assert text == "Tangerina, toca"
 
@@ -384,7 +410,24 @@ async def test_transcribe_in_parts_passes_through_single_clip():
     clip = _long_clip(2, 1)
     assert await transcribe_in_parts(transcribe, clip, "p", 5.0, 1) == "oi"
     transcribe.assert_awaited_once_with(clip, "p")
-    assert await transcribe_in_parts(AsyncMock(return_value=None), _long_clip(8, 4), "p", 5.0, 96000) is None
+    assert await transcribe_in_parts(AsyncMock(return_value=""), _long_clip(8, 4), "p", 5.0, 96000) == ""
+
+
+async def test_transcribe_in_parts_fails_when_a_part_fails():
+    transcribe = AsyncMock(side_effect=["Tangerina,", None, "toca"])
+    assert await transcribe_in_parts(transcribe, _long_clip(11, 4), "p", 5.0, 96000) is None
+    assert transcribe.await_count == 2
+
+
+async def test_zhipu_distinguishes_empty_text_from_failure(monkeypatch):
+    response = MagicMock(status=200, json=AsyncMock(return_value={"text": ""}))
+    session = MagicMock()
+    session.__aenter__.return_value.post = MagicMock()
+    session.__aenter__.return_value.post.return_value.__aenter__.return_value = response
+    monkeypatch.setattr(voice_commands.aiohttp, "ClientSession", MagicMock(return_value=session))
+    sink = _sink("zhipu")
+    assert await sink._transcribe_zhipu_clip(io.BytesIO(b"short"), "") == ""
+    assert await sink._transcribe_zhipu(io.BytesIO(b"short"), "") is None
 
 
 async def test_zhipu_respects_thirty_second_limit():

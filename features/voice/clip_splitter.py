@@ -59,5 +59,10 @@ async def transcribe_in_parts(
     parts = split_wav(audio, max_sec)
     if len(parts) == 1:
         return await transcribe(audio, prompt)
-    texts = [await transcribe(part, prompt) for part in parts]
-    return " ".join(text.strip() for text in texts if text and text.strip()) or None
+    texts: List[str] = []
+    for part in parts:
+        text = await transcribe(part, prompt)
+        if text is None:
+            return None
+        texts.append(text.strip())
+    return " ".join(text for text in texts if text)

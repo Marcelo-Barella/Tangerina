@@ -22,6 +22,7 @@ UNMAPPED_FRAMES = 50
 END_SILENCE_SEC = float(os.getenv("VOICE_END_SILENCE_SEC") or "0.7")
 ROLLOVER_SEC = 60.0
 ROLLOVER_SEARCH_SEC = 5.0
+ROLLOVER_MAX_SILENCE_SEC = 0.1
 
 
 def frame_level(pcm: bytes) -> int:
@@ -41,6 +42,7 @@ class Utterance:
     levels: List[int]
     voiced_frames: int
     overlaps_chime: bool
+    ended_at: Optional[float] = None
 
     def has_speech(self) -> bool:
         if self.voiced_frames < MIN_VOICED_FRAMES:
@@ -125,14 +127,16 @@ class SpeakerCapture:
     def silence_for(self, now: float) -> float:
         return now - self.last_voiced_at
 
-    def needs_rollover(self) -> bool:
-        return self.captured_bytes >= ROLLOVER_SEC * CAPTURE_BYTES_PER_SEC
+    def needs_rollover(self, now: float) -> bool:
+        if self.captured_bytes < ROLLOVER_SEC * CAPTURE_BYTES_PER_SEC:
+            return False
+        return self.silence_for(now) < ROLLOVER_MAX_SILENCE_SEC
 
     def finish(self) -> Utterance:
         keep = self.last_voiced_index + 1 + TAIL_FRAMES
         utterance = Utterance(
             self.member, self.frames[:keep], self.levels[:keep],
-            self.voiced_frames, self.overlaps_chime,
+            self.voiced_frames, self.overlaps_chime, self.last_voiced_at,
         )
         self.pre_roll.extend(zip(self.frames[keep:], self.levels[keep:]))
         self._reset([], [])
@@ -147,7 +151,7 @@ class SpeakerCapture:
         cut = quietest_index(self.levels, start, stop)
         utterance = Utterance(
             self.member, self.frames[:cut], self.levels[:cut],
-            self.voiced_frames, self.overlaps_chime,
+            self.voiced_frames, self.overlaps_chime, self.last_voiced_at,
         )
         self._reset(self.frames[cut:], self.levels[cut:])
         self.voiced_frames = sum(level >= HOLD_RMS for level in self.levels)
@@ -202,7 +206,7 @@ class UtteranceCapture:
             remaining = END_SILENCE_SEC - speaker.silence_for(now)
             if remaining <= 0:
                 return speaker.finish(), 0.0
-            if speaker.needs_rollover():
+            if speaker.needs_rollover(now):
                 return speaker.roll_over(), remaining
             return None, remaining
 
