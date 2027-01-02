@@ -7,11 +7,13 @@ from functools import partial
 from typing import Optional, Dict, Any
 import discord
 
-from chatbot.xai_config import xai_fallback_reason
+from chatbot.provider_errors import ProviderError
+from chatbot.xai_config import XAI_PROVIDER, xai_fallback_reason
 from features.tts.http_tts import cleanup_tts_file
 from features.music.music_bot import stop_playback
 from features.voice_perf import (
     VoiceStage,
+    record_provider_fallback,
     tts_model,
     voice_stage,
     wav_duration_ms,
@@ -215,6 +217,20 @@ async def _timed_tts(provider: str, model: Optional[str], text: str, generate):
     return audio, playback
 
 
+def _generate_http_speech(provider: str, client: Any, text: str, used: Dict[str, str]) -> str:
+    used['provider'] = provider
+    try:
+        return client.generate_speech(text)
+    except ProviderError as error:
+        fallback_client = getattr(client, 'fallback_client', None) if provider == XAI_PROVIDER else None
+        if fallback_client is None:
+            raise
+        logger.warning(f"xAI TTS error ({error.reason}), falling back to Piper: {error}")
+        record_provider_fallback('piper', tts_model('piper', fallback_client), error.reason)
+    used['provider'] = 'piper'
+    return fallback_client.generate_speech(text)
+
+
 def _log_unconfigured_tts(provider: str, model: Optional[str], text: str, error: str) -> None:
     fallback_reason = xai_fallback_reason('TTS_PROVIDER') if provider == 'piper' else None
     VoiceStage('tts', provider, model, text=text, fallback_reason=fallback_reason).finish(error)
@@ -241,19 +257,22 @@ async def speak_tts_unified(
     provider_label = http_provider['label'] if http_provider else 'ElevenLabs'
 
     if http_provider:
-        cleanup_delay = http_provider['cleanup_delay']
-        mixed_volume = http_provider['mixed_volume']
         if tts_provider not in tts_providers or not tts_providers[tts_provider]:
             _log_unconfigured_tts(tts_provider, tts_model(tts_provider, None), text, 'not_configured')
             return {'success': False, 'error': f'{provider_label} TTS not configured'}
 
         tts_client = tts_providers[tts_provider]
+        used: Dict[str, str] = {}
         audio_file, playback = await _timed_tts(
             tts_provider,
             tts_model(tts_provider, tts_client),
             text,
-            asyncio.to_thread(tts_client.generate_speech, text),
+            asyncio.to_thread(_generate_http_speech, tts_provider, tts_client, text, used),
         )
+        http_provider = HTTP_TTS_PROVIDERS[used['provider']]
+        provider_label = http_provider['label']
+        cleanup_delay = http_provider['cleanup_delay']
+        mixed_volume = http_provider['mixed_volume']
         use_ffmpeg_direct = True
     else:
         if tts_generate is None or not ELEVEN_API_KEY:

@@ -5,10 +5,12 @@ from flask import Flask, after_this_request, jsonify, request, send_file
 from features.music.music_service import MusicService
 from features.music.music_bot import MusicBot
 from features.tts.http_tts import cleanup_tts_file
+from features.tts.xai_tts import XAI_TTS_TIMEOUT
 from features.voice.openai_whisper_api import whisper_transcription_timeout
-from chatbot.xai_config import xai_fallback_reason
+from chatbot.xai_config import XAI_PROVIDER, xai_fallback_reason
 from features.voice_perf import (
     VoiceStage,
+    apply_sidecar_model,
     tts_model,
     utterance_headers,
     voice_stage,
@@ -22,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 VOLUME_MIN = 0
 VOLUME_MAX = 100
+TTS_SPEAK_TIMEOUT = 30
 
 
 def create_flask_app(
@@ -249,15 +252,17 @@ def create_flask_app(
         leave_response = run_async(music_service.leave_music(guild_id))
         return jsonify(leave_response), 200 if leave_response.get('success') else 404
 
+    def _tts_speak_timeout():
+        if os.getenv('TTS_PROVIDER', 'elevenlabs') == 'omnivoice':
+            return int(os.getenv('OMNIVOICE_TIMEOUT', '90'))
+        if getattr(tts_providers.get(XAI_PROVIDER), 'fallback_client', None) is not None:
+            return TTS_SPEAK_TIMEOUT + XAI_TTS_TIMEOUT
+        return TTS_SPEAK_TIMEOUT
+
     @flask_app.route('/tts/speak', methods=['POST'])
     @require_bot_ready
     def tts_speak():
-        speak_timeout = (
-            int(os.getenv('OMNIVOICE_TIMEOUT', '90'))
-            if os.getenv('TTS_PROVIDER', 'elevenlabs') == 'omnivoice'
-            else 30
-        )
-        return _run_tts_speak(speak_timeout)
+        return _run_tts_speak(_tts_speak_timeout())
 
     @flask_app.route('/tts/piper/speak', methods=['POST'])
     @require_bot_ready
@@ -342,6 +347,7 @@ def create_flask_app(
             perf.finish(request_error)
             return jsonify({'error': str(request_error)}), 502
 
+        apply_sidecar_model(perf, response.headers)
         if response.status_code != 200:
             perf.finish(f'http_{response.status_code}')
             try:

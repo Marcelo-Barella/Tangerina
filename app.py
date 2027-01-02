@@ -98,7 +98,7 @@ def _resolve_xai_provider(env_name: str, provider: str, fallback: str) -> str:
     return fallback
 
 
-def _build_xai_fallback_chatbot():
+def _keyed_fallback_chatbots():
     for name in ('zhipu', 'gemini', 'openai'):
         chatbot_class, key = provider_map[name]
         key = usable_api_key(key)
@@ -109,6 +109,11 @@ def _build_xai_fallback_chatbot():
         except Exception as e:
             logger.error(f"{name.capitalize()} fallback chatbot failed to initialize: {e}")
             continue
+        yield name, fallback_chatbot
+
+
+def _build_xai_fallback_chatbot():
+    for name, fallback_chatbot in _keyed_fallback_chatbots():
         logger.warning(f"MODEL_PROVIDER={MODEL_PROVIDER} but XAI_API_KEY is missing or a placeholder; falling back to {name}")
         return name, fallback_chatbot
     logger.warning(f"MODEL_PROVIDER={MODEL_PROVIDER} but XAI_API_KEY is missing or a placeholder and no other chat provider is keyed; chat replies are unavailable")
@@ -182,6 +187,12 @@ if chatbot is None and MODEL_PROVIDER in provider_map and (ChatbotClass := provi
         logger.info(f"{MODEL_PROVIDER.capitalize()} chatbot initialized")
     except Exception as e:
         logger.warning(f"{MODEL_PROVIDER.capitalize()} chatbot disabled: {e}")
+if isinstance(chatbot, XAIChatbot):
+    fallback_names = chatbot.set_fallback_providers(list(_keyed_fallback_chatbots()))
+    if fallback_names:
+        logger.info(f"xAI chat runtime fallback: {', '.join(fallback_names)}")
+    else:
+        logger.warning("xAI chat has no runtime fallback; no other chat provider is keyed")
 
 tts_providers = {}
 TTS_PROVIDER = _resolve_xai_provider('TTS_PROVIDER', os.getenv('TTS_PROVIDER', 'elevenlabs'), 'piper')
@@ -198,7 +209,13 @@ elif TTS_PROVIDER == 'piper' and PiperTTS:
     except Exception as e:
         logger.warning(f"Piper TTS disabled: {e}")
 elif TTS_PROVIDER == XAI_PROVIDER:
-    tts_providers[XAI_PROVIDER] = XAITTSClient(xai_api_key_from_env())
+    piper_fallback = None
+    if PiperTTS:
+        try:
+            piper_fallback = PiperTTS()
+        except Exception as e:
+            logger.warning(f"xAI TTS has no runtime fallback; Piper TTS unavailable: {e}")
+    tts_providers[XAI_PROVIDER] = XAITTSClient(xai_api_key_from_env(), piper_fallback)
     logger.info("xAI TTS enabled")
 if create_omnivoice_client and (
     TTS_PROVIDER == 'omnivoice' or os.getenv('OMNIVOICE_API_URL')

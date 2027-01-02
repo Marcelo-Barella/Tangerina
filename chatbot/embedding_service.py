@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import logging
 from typing import List, Optional
@@ -154,15 +155,17 @@ def create_embedding_service() -> Optional[EmbeddingService]:
                 logger.warning(f"Failed to initialize OpenAI embedding service: {e}, falling back to sentence_transformers")
                 provider = 'sentence_transformers'
     
-    if provider == 'sentence_transformers':
-        model_name = os.getenv('SENTENCE_TRANSFORMER_MODEL', 'all-MiniLM-L6-v2')
-        try:
-            return SentenceTransformerEmbeddingService(model_name)
-        except Exception as e:
-            logger.error(f"Failed to initialize SentenceTransformer embedding service: {e}")
-            return None
-    
-    logger.warning(f"Unknown embedding provider: {provider}, falling back to sentence_transformers")
+    if provider != 'sentence_transformers':
+        logger.warning(f"Unknown embedding provider: {provider}, falling back to sentence_transformers")
+
+    if importlib.util.find_spec("sentence_transformers") is None:
+        logger.error(
+            "Local embeddings are not installed. Rebuild the image with INSTALL_LOCAL_EMBEDDINGS=true, "
+            "run 'pip install -r requirements-local-embeddings.txt', "
+            "or set EMBEDDING_PROVIDER=openai with OPENAI_API_KEY"
+        )
+        return None
+
     model_name = os.getenv('SENTENCE_TRANSFORMER_MODEL', 'all-MiniLM-L6-v2')
     try:
         return SentenceTransformerEmbeddingService(model_name)

@@ -15,7 +15,7 @@ services:
       - WHISPER_PORT=5002
       - XDG_CACHE_HOME=/app/.cache
     ports:
-      - "5002:5002"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5002:5002"
     volumes:
       - ./cache:/app/.cache
     networks:

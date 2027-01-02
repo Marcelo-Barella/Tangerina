@@ -2,6 +2,13 @@ import os
 from typing import BinaryIO, Optional
 
 WHISPER_API_MODEL = "whisper-1"
+SIDECAR_LOCAL = "local"
+SIDECAR_OPENAI_API = "openai-api"
+SIDECAR_PROVIDERS = (SIDECAR_LOCAL, SIDECAR_OPENAI_API)
+
+
+def whisper_sidecar_provider() -> str:
+    return (os.getenv("WHISPER_SIDECAR_PROVIDER") or "").strip().lower() or SIDECAR_LOCAL
 
 
 def whisper_transcription_timeout() -> float:

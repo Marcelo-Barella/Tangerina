@@ -4,13 +4,16 @@ import logging
 import subprocess
 import wave
 from collections import deque
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import requests
 
+from chatbot.gemini_integration import GeminiChatbot
 from chatbot.xai_integration import UnavailableChatbot, XAIChatbot
 from chatbot.zhipu_integration import ZhipuChatbot
 from features.tts.piper_tts import PiperTTS
@@ -18,6 +21,7 @@ from features.tts.tts_handler import speak_tts_unified
 from features.tts.xai_tts import XAITTSClient
 from features.voice.voice_commands import VoiceCommandSink
 from features.voice_perf import (
+    SIDECAR_MODEL_HEADER,
     UTTERANCE_ID_HEADER,
     WAV_HEADER_LIMIT,
     VoiceStage,
@@ -57,7 +61,7 @@ def _wav(duration_ms=500, rate=16000):
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for name in ("MODEL_PROVIDER", "WHISPER_PROVIDER", "TTS_PROVIDER", "XAI_API_KEY", "XAI_BASE_URL",
-                 "XAI_MODEL", "XAI_STT_MODEL", "XAI_TTS_VOICE", "OPENAI_API_KEY", "WHISPER_MODEL",
+                 "XAI_MODEL", "XAI_STT_MODEL", "XAI_TTS_VOICE", "OPENAI_API_KEY", "WHISPER_MODEL", "WHISPER_SIDECAR_PROVIDER",
                  "PIPER_API_URL", "PIPER_MODEL_PATH", "ESPEAK_DATA"):
         monkeypatch.delenv(name, raising=False)
 
@@ -346,6 +350,29 @@ class TestFallback:
         assert (record["provider"], record["model"]) == ("zhipu", "glm-4-flash")
         assert record["fallback_reason"] == "missing_key,model_error"
 
+    @pytest.mark.parametrize("chatbot_class,client", [
+        (ZhipuChatbot, "chatbot.zhipu_integration.ZhipuAI"),
+        (GeminiChatbot, "chatbot.gemini_integration.genai.Client"),
+    ])
+    async def test_model_follows_last_call_in_tool_loop(self, perf, chatbot_class, client):
+        with patch(client):
+            chatbot = chatbot_class("llm-key")
+        primary, fallback = chatbot._get_models_to_try()[:2]
+        tool_turn = SimpleNamespace(choices=[SimpleNamespace(calls=["call"], content="", finish_reason="tool_calls")])
+        final_turn = SimpleNamespace(choices=[SimpleNamespace(calls=[], content=REPLY, finish_reason="stop")])
+        chatbot._extract_tool_calls = lambda choice: choice.calls
+        chatbot._extract_choice_content = lambda choice: choice.content
+        chatbot._parse_tool_call = lambda call: ("MusicStop", {"guild_id": 1})
+        chatbot._make_sync_api_request = MagicMock(side_effect=[RuntimeError("down"), tool_turn, final_turn])
+        with _sink(chatbot=chatbot)._llm_stage():
+            await chatbot.generate_response_with_tools(
+                "para", guild_id=1, app_functions={"stop_music": AsyncMock(return_value={"success": True})},
+            )
+        assert [c.args[0] for c in chatbot._make_sync_api_request.call_args_list] == [primary, fallback, primary]
+        (record,) = perf.stage("llm")
+        assert record["model"] == primary
+        assert record["fallback_reason"] == "missing_key,model_error"
+
     async def test_unknown_stt_provider(self, perf):
         sink = _sink("mystery", zhipu_key="zhipu-key")
         with patch("aiohttp.ClientSession", return_value=_aiohttp_session(body={"text": TRANSCRIPT})):
@@ -360,7 +387,6 @@ class TestProviders:
         ("openai-api", "whisper-1", "missing_key"),
         ("zhipu", "glm-asr-2512", "missing_key"),
         ("openai", "medium", "missing_dependency"),
-        ("xai", "grok-voice-transcribe-2.0", "RuntimeError"),
     ])
     async def test_stt_setup_errors(self, perf, provider, model, error):
         with patch("features.voice.voice_commands.whisper", None):
@@ -370,7 +396,7 @@ class TestProviders:
 
     @pytest.mark.parametrize("provider", ["sidecar", "zhipu"])
     async def test_stt_http_errors(self, perf, monkeypatch, provider):
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("WHISPER_SIDECAR_PROVIDER", "openai-api")
         sink = _sink(provider, zhipu_key="zhipu-key")
         with patch("aiohttp.ClientSession", return_value=_aiohttp_session(status=502)):
             await sink._transcribe_audio(io.BytesIO(_wav()))
@@ -423,6 +449,22 @@ class TestProviders:
         ]
 
 
+    @pytest.mark.parametrize("clients", [{}, {1: MagicMock(is_connected=MagicMock(return_value=False))}])
+    async def test_disconnected_voice_client(self, perf, clients):
+        chatbot = XAIChatbot(FAKE_KEY)
+        chatbot.generate_response = AsyncMock(return_value=REPLY)
+        sink = _sink(chatbot=chatbot, providers={"xai": MagicMock()})
+        sink.speak_tts_func = AsyncMock()
+        sink.music_service.music_bot.voice_clients = clients
+        with utterance_scope("gone"):
+            await sink._handle_listening_mode(_member(), TRANSCRIPT)
+        sink.speak_tts_func.assert_not_awaited()
+        llm, playback = perf.records
+        assert llm["stage"] == "llm"
+        assert (playback["stage"], playback["provider"], playback["utterance_id"]) == ("playback", "discord", "gone")
+        assert (playback["error"], playback["ok"], playback["text_len"]) == ("voice_disconnected", "false", str(len(REPLY)))
+
+
 class TestRedaction:
     async def test_no_key_or_text_in_output(self, perf, http, monkeypatch):
         monkeypatch.setenv("XAI_API_KEY", FAKE_KEY)
@@ -431,9 +473,11 @@ class TestRedaction:
         http.reply({"error": leak}, status=500)
         http.reply({"error": leak}, status=403)
         sink = _sink(chatbot=XAIChatbot(FAKE_KEY), providers={"xai": XAITTSClient(FAKE_KEY)})
-        await sink._transcribe_audio(io.BytesIO(_wav()))
+        with patch("aiohttp.ClientSession", return_value=_aiohttp_session(status=401)):
+            await sink._transcribe_audio(io.BytesIO(_wav()))
         await sink._handle_listening_mode(_member(), TRANSCRIPT)
         assert [r["error"] for r in perf.records] == ["http_401", "http_500", "http_403"]
+        assert perf.records[0]["fallback_reason"] == "auth_error"
         output = "\n".join(perf.lines)
         for secret in (FAKE_KEY, "Bearer", "Authorization", TRANSCRIPT, REPLY):
             assert secret not in output
@@ -464,20 +508,20 @@ class TestSidecarsAndRoutes:
         self._transcribe(whisper_server)
         ok, failed = perf.records
         assert (ok["utterance_id"], ok["stage"], ok["component"]) == ("u1", "stt", "whisper-sidecar")
-        assert (ok["provider"], ok["model"], ok["fallback_reason"]) == ("local", "base", "missing_key")
+        assert (ok["provider"], ok["model"], ok["fallback_reason"]) == ("local", "base", "none")
         assert ok["text_len"] == str(len(TRANSCRIPT))
         assert (failed["error"], failed["ok"]) == ("RuntimeError", "false")
         assert failed["utterance_id"] != "none"
 
     def test_whisper_sidecar_openai(self, perf):
-        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret"})
+        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret", "WHISPER_SIDECAR_PROVIDER": "openai-api"})
         with patch.object(server, "transcribe_openai_whisper", return_value=TRANSCRIPT):
             self._transcribe(server)
         assert (perf.records[0]["provider"], perf.records[0]["model"]) == ("openai-api", "whisper-1")
         assert "sk-sidecar-secret" not in perf.lines[0]
 
-    def test_whisper_sidecar_forced_local(self, perf):
-        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret", "WHISPER_PROVIDER": "xai"})
+    def test_whisper_sidecar_ignores_openai_key(self, perf):
+        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret"})
         server._local_model = MagicMock()
         server._local_model.transcribe.return_value = {"text": TRANSCRIPT}
         self._transcribe(server)
@@ -518,3 +562,50 @@ class TestSidecarsAndRoutes:
         assert [r["error"] for r in stt] == ["none", "http_500", "invalid_json", "timeout", "connection_error"]
         assert stt[0]["audio_in_ms"] == "500"
         assert post.call_args_list[0].kwargs["headers"] == {UTTERANCE_ID_HEADER: stt[0]["utterance_id"]}
+
+    @pytest.mark.parametrize("status", [200, 500])
+    async def test_bot_reports_model_run_by_sidecars(self, perf, monkeypatch, tmp_path, whisper_server, piper_server, status):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("PIPER_API_URL", "http://piper:5001")
+        whisper_server.WHISPER_MODEL_NAME = "small"
+        model = tmp_path / "pt_BR-edresson-low.onnx"
+        model.write_bytes(b"model")
+        piper_server.PIPER_MODEL_PATH = str(model)
+        if status == 500:
+            whisper_server._local_model.transcribe.side_effect = RuntimeError("down")
+            piper_server.subprocess.run.side_effect = RuntimeError("down")
+
+        def forward_stt(response, kwargs):
+            result = self._transcribe(whisper_server, kwargs["headers"])
+            response.status = result.status_code
+            response.headers = result.headers
+            response.json = AsyncMock(return_value=result.get_json())
+
+        def forward_http(url, headers, **kwargs):
+            if url.endswith("/tts"):
+                result = piper_server.app.test_client().post("/tts", json=kwargs["json"], headers=headers)
+            else:
+                result = self._transcribe(whisper_server, headers)
+            return MagicMock(
+                status_code=result.status_code, headers=result.headers,
+                json=MagicMock(return_value=result.get_json()),
+                iter_content=MagicMock(return_value=[result.data]),
+            )
+
+        with patch("aiohttp.ClientSession", return_value=_aiohttp_session(handler=forward_stt)):
+            await _sink("sidecar")._transcribe_audio(io.BytesIO(_wav()))
+        piper = PiperTTS()
+        app, _ = create_flask_app(MagicMock(), MagicMock(), MagicMock(), None, AsyncMock(), tts_providers={"piper": piper})
+        client = app.test_client()
+        with patch("requests.post", side_effect=forward_http), patch("features.tts.tts_handler.discord.FFmpegPCMAudio"):
+            client.post("/stt/transcribe", data={"file": (io.BytesIO(_wav()), "a.wav")})
+            client.post("/tts/preview", json={"text": REPLY})
+            with pytest.raises(RuntimeError) if status == 500 else nullcontext():
+                await _speak("piper", {"piper": piper})
+        bot_records = [r for r in perf.records if "component" not in r and r["stage"] in ("stt", "tts")]
+        assert [(r["stage"], r["model"]) for r in bot_records] == [("stt", "small")] * 2 + [("tts", "pt_BR-edresson-low")] * 2
+        assert {r["ok"] for r in bot_records} == {"true" if status == 200 else "false"}
+
+    def test_sidecar_model_header_is_sanitized(self, whisper_server):
+        whisper_server.WHISPER_MODEL_NAME = "bad\nmodel"
+        assert self._transcribe(whisper_server).headers[SIDECAR_MODEL_HEADER] == "bad_model"

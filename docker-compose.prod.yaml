@@ -1,0 +1,53 @@
+name: tangerina
+
+services:
+  tangerina-bot:
+    extends:
+      file: deploy/docker-compose.yaml
+      service: tangerina-bot
+    build:
+      args:
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-false}
+    environment:
+      WHISPER_PROVIDER: ${WHISPER_PROVIDER:-sidecar}
+      WHISPER_API_URL: ${WHISPER_API_URL:-http://whisper-asr:5002}
+      PIPER_API_URL: ${PIPER_API_URL:-http://piper-tts:5001}
+      OMNIVOICE_API_URL: http://omnivoice-tts:5003
+
+  piper-tts:
+    extends:
+      file: deploy/docker-compose.yaml
+      service: piper-tts
+
+  whisper-asr:
+    extends:
+      file: deploy/whisper/docker-compose.yml
+      service: whisper-asr
+    cpus: ${WHISPER_CPU_LIMIT:-3}
+
+  omnivoice-tts:
+    extends:
+      file: deploy/docker-compose.yaml
+      service: omnivoice-tts
+    profiles:
+      - omnivoice
+
+  chromadb-viz:
+    extends:
+      file: deploy/docker-compose.yaml
+      service: chromadb-viz
+    profiles:
+      - chromadb-viz
+
+networks:
+  tangerina-network:
+    driver: bridge
+    name: tangerina-network
+
+volumes:
+  piper_models:
+    name: tangerina-piper-models
+  omnivoice_cache:
+    name: tangerina-omnivoice-cache
+  chromadb_data:
+    name: tangerina-chromadb-data

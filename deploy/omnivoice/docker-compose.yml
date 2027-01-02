@@ -19,7 +19,7 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       - HF_ENDPOINT=${HF_ENDPOINT:-}
     ports:
-      - "5003:5003"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5003:5003"
     volumes:
       - omnivoice_cache:/app/cache/huggingface
 
