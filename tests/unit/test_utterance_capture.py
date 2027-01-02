@@ -1,5 +1,6 @@
 import asyncio
 import io
+import logging
 import struct
 import wave
 from types import SimpleNamespace
@@ -394,3 +395,22 @@ async def test_zhipu_respects_thirty_second_limit():
     sink._transcribe_zhipu_clip.reset_mock()
     await sink._transcribe_zhipu(io.BytesIO(b"short"), "")
     sink._transcribe_zhipu_clip.assert_awaited_once()
+
+
+async def test_captured_utterance_keeps_voice_perf_logging(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="voice_perf")
+    monkeypatch.setattr(voice_commands, "GLM_ASR_MAX_CLIP_SEC", 8.0)
+    sink = _live_sink(monkeypatch, "zhipu")
+    del sink._transcribe_audio
+    sink._transcribe_zhipu_clip = AsyncMock(side_effect=["Tangerina,", "toca Legião Urbana"])
+    for index in range(500):
+        sink.write(_member(), _data(_speech(index)))
+    await _settle(sink)
+    stt, wake = [
+        dict(pair.split("=", 1) for pair in record.getMessage().split()[1:])
+        for record in caplog.records if record.name == "voice_perf"
+    ]
+    assert (stt["stage"], stt["provider"], stt["audio_in_ms"], stt["ok"]) == ("stt", "zhipu", "10000", "true")
+    assert stt["text_len"] == str(len("Tangerina, toca Legião Urbana"))
+    assert wake["stage"] == "wake"
+    assert wake["utterance_id"] == stt["utterance_id"]
