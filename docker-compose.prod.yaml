@@ -5,6 +5,9 @@ services:
     extends:
       file: deploy/docker-compose.yaml
       service: tangerina-bot
+    build:
+      args:
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-false}
     environment:
       WHISPER_PROVIDER: ${WHISPER_PROVIDER:-sidecar}
       WHISPER_API_URL: ${WHISPER_API_URL:-http://whisper-asr:5002}

@@ -52,6 +52,7 @@ Put every setting in the root `.env`. The compose file sits next to it, so Compo
 | `WHISPER_CPU_LIMIT` | `3` | CPU cores available to the Whisper sidecar |
 | `WHISPER_MEM_LIMIT` | `3g` | Memory limit for the Whisper sidecar |
 | `WHISPER_MEM_RESERVATION` | `2g` | Memory reservation for the Whisper sidecar |
+| `INSTALL_LOCAL_EMBEDDINGS` | `false` | Build arg. `true` includes `sentence-transformers` and CPU-only PyTorch in the bot image |
 | `TANGERINA_BIND_ADDRESS` | `127.0.0.1` | Host address for published ports |
 
 `OPENAI_API_KEY` can stay in `.env` for embeddings or chat. It does not affect STT selection in this stack.
@@ -59,6 +60,8 @@ Put every setting in the root `.env`. The compose file sits next to it, so Compo
 Docker refuses to start the sidecar when `WHISPER_CPU_LIMIT` exceeds the host's core count. Lower it on hosts with fewer than 3 cores. The sidecar sizes its PyTorch thread pool to the whole number of cores in that limit, with a minimum of one.
 
 Leave `WHISPER_API_URL` and `PIPER_API_URL` unset to use the bundled sidecars. A `localhost` value points at the bot container itself and breaks voice. `OMNIVOICE_API_URL` is fixed to `http://omnivoice-tts:5003`.
+
+Set `INSTALL_LOCAL_EMBEDDINGS=true` when `MEMORY_ENABLED=true` and `EMBEDDING_PROVIDER` is unset or `sentence_transformers`, then rebuild with `up -d --build tangerina-bot`. The bot image grows from about 1.5 GB to about 3 GB. Without it, local embeddings are unavailable and the bot starts with memory disabled. Leave it `false` with `EMBEDDING_PROVIDER=openai`. ChromaDB is always included.
 
 All other settings in `.env` reach the bot unchanged, including `XAI_API_KEY`, `XAI_BASE_URL` and the chat fallback keys `ZHIPU_API_KEY`, `GEMINI_API_KEY` and `OPENAI_API_KEY`.
 

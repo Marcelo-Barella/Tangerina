@@ -120,13 +120,14 @@ jobs:
 
     - name: Validate production compose
       run: |
-        printf 'WHISPER_PROVIDER=xai\nWHISPER_CPU_LIMIT=1.5\n' > .env
+        printf 'WHISPER_PROVIDER=xai\nWHISPER_CPU_LIMIT=1.5\nINSTALL_LOCAL_EMBEDDINGS=true\n' > .env
         compose="docker compose -f docker-compose.prod.yaml"
         $compose --profile '*' config --quiet
         test "$($compose config --services | sort | xargs)" = "piper-tts tangerina-bot whisper-asr"
         $compose config --format json > resolved.json
         jq -e '.services["tangerina-bot"].environment.WHISPER_PROVIDER == "xai"' resolved.json
         jq -e '.services["whisper-asr"].cpus == 1.5' resolved.json
+        jq -e '.services["tangerina-bot"].build | .args.INSTALL_LOCAL_EMBEDDINGS == "true" and .dockerfile == "deploy/Dockerfile"' resolved.json
         jq -e '[.services[].ports[].host_ip] | length == 3 and all(. == "127.0.0.1")' resolved.json
         jq -e '.services["tangerina-bot"].environment | .PIPER_API_URL == "http://piper-tts:5001" and .WHISPER_API_URL == "http://whisper-asr:5002"' resolved.json
 
@@ -163,3 +164,4 @@ jobs:
         jq -e '[(.networks // {})[].name] | all(startswith("tangerina-test_"))' tests.json
         jq -e '[.services | keys[]] | length > 0 and all(startswith("tangerina-test"))' tests.json
         jq -e '[.services[] | (.container_name, .ports)] | all(. == null)' tests.json
+        jq -e '[.services[].build.target] | all(. == "test")' tests.json

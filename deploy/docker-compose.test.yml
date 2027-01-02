@@ -4,6 +4,7 @@ x-test-service: &test-service
   build:
     context: ..
     dockerfile: deploy/Dockerfile
+    target: test
   image: tangerina-test
   volumes:
     - ../tests:/app/tests
