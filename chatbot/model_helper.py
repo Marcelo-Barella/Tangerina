@@ -438,11 +438,11 @@ class BaseChatbot(ABC):
         if tool_name != "EnterChannel" or not isinstance(parameters, dict):
             return None
         for call in reversed(tool_calls_executed):
-            if call.get("tool") in ("LeaveChannel", "MusicLeave"):
-                return None
+            if call.get("tool") in ("GET_Canais", "GET_UserVoiceChannel", "GET_MusicQueue", "SEND_Mensagem", "WebSearch"):
+                continue
             result = call.get("result") or {}
             if call.get("tool") != "EnterChannel" or not result.get("success"):
-                continue
+                return None
             if str(result.get("channel_id")) == str(parameters.get("channel_id")):
                 logger.info(f"Reusing EnterChannel result for channel {result.get('channel_id')}")
                 return result

@@ -856,3 +856,7 @@ class TestGenerateResponseApiFailure:
         assert reuse("EnterChannel", {"channel_id": 999}, [entered]) is None
         assert reuse("EnterChannel", {"channel_id": 456}, [entered, left]) is None
         assert reuse("EnterChannel", {"channel_id": 456}, []) is None
+        moved = {"tool": "MusicPlay", "result": {"success": True}}
+        lookup = {"tool": "GET_UserVoiceChannel", "result": {"success": True}}
+        assert reuse("EnterChannel", {"channel_id": 456}, [entered, moved]) is None
+        assert reuse("EnterChannel", {"channel_id": 456}, [entered, lookup]) == entered["result"]
