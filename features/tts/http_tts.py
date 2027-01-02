@@ -53,12 +53,15 @@ class HttpTTSClient:
 
             return output_path
         except requests.exceptions.Timeout:
+            cleanup_tts_file(output_path)
             raise RuntimeError("TTS generation timed out")
         except requests.exceptions.ConnectionError as exc:
+            cleanup_tts_file(output_path)
             raise RuntimeError(
                 f"Failed to connect to {self.provider_name} TTS API at {self.api_url}: {exc}"
             )
         except requests.exceptions.RequestException as exc:
+            cleanup_tts_file(output_path)
             raise RuntimeError(f"{self.provider_name} TTS API request failed: {exc}")
         except Exception:
             cleanup_tts_file(output_path)

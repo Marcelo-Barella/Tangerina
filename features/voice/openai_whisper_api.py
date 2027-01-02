@@ -25,6 +25,8 @@ def transcribe_openai_whisper(
     language: Optional[str] = None,
     prompt: Optional[str] = None,
 ) -> str:
+    if not getattr(audio_file, "name", None):
+        audio_file.name = "audio.wav"
     kwargs = {"model": WHISPER_API_MODEL, "file": audio_file}
     if language:
         kwargs["language"] = language
