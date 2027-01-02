@@ -72,7 +72,7 @@ def _binary(opcode, payload, transition_id=None):
     return header + payload
 
 
-async def _gateway(version=1):
+async def _gateway(version=1, members=(USER_ID,)):
     client = SimpleNamespace(user=SimpleNamespace(id=BOT_ID), channel=SimpleNamespace(id=CHANNEL_ID))
     state = VoiceConnectionState.__new__(VoiceConnectionState)
     state.voice_client = client
@@ -89,11 +89,12 @@ async def _gateway(version=1):
     await websocket.received_message(
         {"op": 4, "d": {"mode": MODE, "secret_key": list(KEY), "dave_protocol_version": version}}
     )
+    await websocket.received_message({"op": 11, "d": {"user_ids": [str(member) for member in members]}})
     return websocket, state
 
 
-async def _welcome_bot(transition_id):
-    websocket, state = await _gateway()
+async def _welcome_bot(transition_id, members=(USER_ID,)):
+    websocket, state = await _gateway(members=members)
     sender = ExternalSender()
     await websocket.received_binary_message(_binary(25, sender.package))
     key_package = websocket.send_binary.await_args.args[1]
@@ -173,6 +174,44 @@ class TestTransitions:
         client = _client(state.dave_session, user_id=None)
         assert dave.decrypt_dave_frame(client, SSRC, peer.encrypt_opus(FRAME), stats) == FRAME
         assert stats.take_window()["dave_decrypted"] == 1
+
+    async def test_welcome_with_unannounced_member_is_rejected(self):
+        websocket, state, _ = await _welcome_bot(3, members=())
+        websocket.send_as_json.assert_awaited_with({"op": 31, "d": {"transition_id": 3}})
+        assert not state.dave_session.ready
+
+    async def test_proposals_are_checked_against_roster(self, caplog):
+        websocket, state = await _gateway()
+        sender = ExternalSender()
+        await websocket.received_binary_message(_binary(25, sender.package))
+        peer = davey.DaveSession(1, USER_ID, CHANNEL_ID)
+        peer.set_external_sender(sender.package)
+        message = _binary(27, b"\x00" + sender.add_proposal(peer.get_serialized_key_package()))
+        await websocket.received_message({"op": 13, "d": {"user_id": str(USER_ID)}})
+        websocket.send_binary.reset_mock()
+        await websocket.received_binary_message(message)
+        websocket.send_binary.assert_not_awaited()
+        assert "Rejected DAVE proposals" in caplog.text
+        await websocket.received_message({"op": 11, "d": {"user_ids": [str(USER_ID)]}})
+        await websocket.received_binary_message(message)
+        assert websocket.send_binary.await_args.args[0] == 28
+        websocket.initial_connection = AsyncMock()
+        await websocket.received_message({"op": 2, "d": {}})
+        assert not state.connected_user_ids
+
+    async def test_immediate_upgrade_ends_downgrade(self):
+        websocket, state = await _gateway()
+        state.dave_downgraded = True
+        await websocket.received_message({"op": 21, "d": {"transition_id": 0, "protocol_version": 1}})
+        assert not state.dave_downgraded
+
+    async def test_immediate_welcome_ends_downgrade(self):
+        websocket, state = await _gateway()
+        state.dave_downgraded = True
+        state.dave_session = _session()
+        await websocket.received_binary_message(_binary(30, b"welcome", 0))
+        assert not state.dave_downgraded
+        state.dave_session.set_passthrough_mode.assert_called_with(False, 10)
 
     async def test_own_commit_installs_keys(self):
         websocket, state = await _gateway()
@@ -261,9 +300,15 @@ class TestTransitions:
         client._connection = state
         state.mode = MODE
         client.sequence = client.timestamp = client._incr_nonce = 0
-        wire = client._get_voice_packet(FRAME)
-        sent = PacketDecryptor(MODE, KEY).decrypt_rtp(rtp.decode_rtp(bytes(wire)))
-        assert sent == (FRAME if can_encrypt else dave.OPUS_SILENCE)
+        state.send_packet = MagicMock()
+        client.send_audio_packet(FRAME, encode=False)
+        assert client.timestamp == 960
+        if not can_encrypt:
+            state.send_packet.assert_not_called()
+            state.dave_session.encrypt_opus.assert_not_called()
+            return
+        wire = state.send_packet.call_args.args[0]
+        assert PacketDecryptor(MODE, KEY).decrypt_rtp(rtp.decode_rtp(bytes(wire))) == FRAME
 
     def test_patch_is_idempotent(self):
         handler = DiscordVoiceWebSocket.received_binary_message
@@ -301,7 +346,7 @@ class TestReceive:
         frame, counts = self._decrypt(_client(session, user_id=None), SEALED)
         assert frame == dave.OPUS_SILENCE and counts["dave_unknown_user"] == 1
         frame, counts = self._decrypt(_client(session, user_id=None), FRAME)
-        assert frame == FRAME and counts["dave_passthrough"] == 1
+        assert frame == dave.OPUS_SILENCE and counts["dave_unknown_user"] == 1
 
     def test_silence_and_empty(self):
         session = _session()
@@ -314,9 +359,15 @@ class TestReceive:
         assert self._decrypt(_client(_session(), 0), FRAME)[0] == FRAME
         rejecting = _session()
         rejecting.decrypt.side_effect = ValueError("UnencryptedWhenPassthroughDisabled")
-        for session in (_session(ready=False), _session(), rejecting):
-            frame, counts = self._decrypt(_client(session), FRAME)
+        upgrading = _client(_session(ready=False))
+        upgrading._connection.dave_downgraded = True
+        for client in (_client(_session()), upgrading):
+            frame, counts = self._decrypt(client, FRAME)
             assert frame == FRAME and counts["dave_passthrough"] == 1
+        frame, counts = self._decrypt(_client(rejecting), FRAME)
+        assert frame == dave.OPUS_SILENCE and counts["dave_failed"] == 1
+        frame, counts = self._decrypt(_client(_session(ready=False)), FRAME)
+        assert frame == dave.OPUS_SILENCE and counts["dave_not_ready"] == 1
 
     def test_padding(self):
         assert dave.strip_rtp_padding(b"") == b""
