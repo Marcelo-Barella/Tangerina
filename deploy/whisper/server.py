@@ -6,15 +6,19 @@ import tempfile
 import logging
 import threading
 import wave
+from pathlib import Path
 
 from flask import Flask, jsonify, request
 
 from features.voice.openai_whisper_api import (
     DEFAULT_WHISPER_LANGUAGE,
+    SIDECAR_OPENAI_API,
+    SIDECAR_PROVIDERS,
     TRANSCRIPTION_TIMEOUT,
     WHISPER_API_MODEL,
     build_openai_whisper_client,
     transcribe_openai_whisper,
+    whisper_sidecar_provider,
 )
 from features.voice.whisper_stt import (
     filter_transcript,
@@ -33,7 +37,20 @@ app = Flask(__name__)
 logger = logging.getLogger(__name__)
 
 OPENAI_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
-FORCE_LOCAL_WHISPER = (os.getenv("WHISPER_PROVIDER") or "").strip().lower() in ("xai", "grok")
+
+
+def _resolve_sidecar_provider() -> str:
+    provider = whisper_sidecar_provider()
+    if provider not in SIDECAR_PROVIDERS:
+        raise ValueError(
+            f"Invalid WHISPER_SIDECAR_PROVIDER {provider!r}; expected one of: {', '.join(SIDECAR_PROVIDERS)}"
+        )
+    if provider == SIDECAR_OPENAI_API and not OPENAI_API_KEY:
+        raise ValueError("WHISPER_SIDECAR_PROVIDER=openai-api requires OPENAI_API_KEY")
+    return provider
+
+
+WHISPER_SIDECAR_PROVIDER = _resolve_sidecar_provider()
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "base")
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", DEFAULT_WHISPER_LANGUAGE)
 WHISPER_PORT = int(os.getenv("WHISPER_PORT", "5002"))
@@ -49,6 +66,37 @@ WHISPER_INITIAL_PROMPT = os.getenv(
 _openai_client = None
 _local_model = None
 _transcribe_lock = threading.Lock()
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def _read_cgroup(name: str) -> str | None:
+    try:
+        return (CGROUP_ROOT / name).read_text().strip()
+    except OSError:
+        return None
+
+
+def _cpu_quota() -> float | None:
+    unified = _read_cgroup("cpu.max")
+    if unified is not None:
+        quota, period = unified.split()
+    else:
+        quota = _read_cgroup("cpu/cpu.cfs_quota_us") or "-1"
+        period = _read_cgroup("cpu/cpu.cfs_period_us") or "100000"
+    if quota in ("max", "-1"):
+        return None
+    return int(quota) / int(period)
+
+
+def _match_threads_to_cpu_quota() -> None:
+    quota = _cpu_quota()
+    if quota is None:
+        return
+    import torch
+
+    threads = max(1, math.floor(quota))
+    if threads < torch.get_num_threads():
+        torch.set_num_threads(threads)
 
 
 def _pcm_rms(pcm, sample_width):
@@ -62,7 +110,7 @@ def _pcm_rms(pcm, sample_width):
 
 
 def _use_openai_api() -> bool:
-    return bool(OPENAI_API_KEY) and not FORCE_LOCAL_WHISPER
+    return WHISPER_SIDECAR_PROVIDER == SIDECAR_OPENAI_API
 
 
 def _get_openai_client():
@@ -77,6 +125,7 @@ def _load_local_model():
     if _local_model is None:
         if whisper is None:
             raise RuntimeError("openai-whisper package not available")
+        _match_threads_to_cpu_quota()
         _local_model = whisper.load_model(WHISPER_MODEL_NAME)
     return _local_model
 
@@ -98,7 +147,6 @@ def _inference_stage(duration_sec: float):
         "openai-api" if use_api else "local",
         WHISPER_API_MODEL if use_api else WHISPER_MODEL_NAME,
         audio_in_ms=round(duration_sec * 1000),
-        fallback_reason=None if use_api or FORCE_LOCAL_WHISPER else "missing_key",
         component="whisper-sidecar",
     )
 
@@ -181,11 +229,6 @@ def transcribe():
 if __name__ == "__main__":
     if _use_openai_api():
         logger.info("Whisper sidecar using OpenAI Whisper API (whisper-1)")
-    elif FORCE_LOCAL_WHISPER:
-        logger.info("WHISPER_PROVIDER is xAI; using local openai-whisper model %s", WHISPER_MODEL_NAME)
     else:
-        logger.warning(
-            "OPENAI_API_KEY not set; falling back to local openai-whisper model %s",
-            WHISPER_MODEL_NAME,
-        )
+        logger.info("Whisper sidecar using local openai-whisper model %s", WHISPER_MODEL_NAME)
     app.run(host="0.0.0.0", port=WHISPER_PORT, debug=False)

@@ -15,7 +15,7 @@ services:
       - OMNIVOICE_API_URL=${OMNIVOICE_API_URL:-http://omnivoice-tts:5003}
       - OMNIVOICE_TIMEOUT=${OMNIVOICE_TIMEOUT:-90}
     ports:
-      - "5000:5000"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5000:5000"
     volumes:
       - ../tangerina_persona.txt:/app/chatbot/tangerina_persona.txt:ro
       - ../logs:/app/logs
@@ -45,7 +45,7 @@ services:
       - PIPER_MODEL_PATH=${PIPER_MODEL_PATH:-/app/models/pt_BR-faber-medium.onnx}
       - ESPEAK_DATA=/usr/local/share/piper/espeak-ng-data
     ports:
-      - "5001:5001"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5001:5001"
     volumes:
       - piper_models:/app/models
     networks:
@@ -75,7 +75,7 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       - HF_ENDPOINT=${HF_ENDPOINT:-}
     ports:
-      - "5003:5003"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5003:5003"
     volumes:
       - omnivoice_cache:/app/cache/huggingface
     networks:
@@ -94,7 +94,7 @@ services:
     container_name: tangerina-chromadb-viz
     restart: unless-stopped
     ports:
-      - "8501:8501"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:8501:8501"
     volumes:
       - chromadb_data:/data/chromadb
     networks:
@@ -144,6 +144,7 @@ services:
       - ../tests:/app/tests
       - ../deploy:/app/deploy:ro
       - ../scripts:/app/scripts:ro
+      - ../docker-compose.prod.yaml:/app/docker-compose.prod.yaml:ro
     networks:
       - tangerina-network
     command: pytest tests/unit/ -v -m unit

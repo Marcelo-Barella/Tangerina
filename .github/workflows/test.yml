@@ -109,3 +109,22 @@ jobs:
         name: coverage-report-${{ matrix.python-version }}
         path: htmlcov/
         retention-days: 7
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Validate production compose
+      run: |
+        printf 'WHISPER_PROVIDER=xai\nWHISPER_CPU_LIMIT=1.5\n' > .env
+        compose="docker compose -f docker-compose.prod.yaml"
+        $compose --profile '*' config --quiet
+        test "$($compose config --services | sort | xargs)" = "piper-tts tangerina-bot whisper-asr"
+        $compose config --format json > resolved.json
+        jq -e '.services["tangerina-bot"].environment.WHISPER_PROVIDER == "xai"' resolved.json
+        jq -e '.services["whisper-asr"].cpus == 1.5' resolved.json
+        jq -e '[.services[].ports[].host_ip] | length == 3 and all(. == "127.0.0.1")' resolved.json
