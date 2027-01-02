@@ -118,3 +118,12 @@ class TestWhisperServerTranscribe:
                 client = module.app.test_client()
                 response = client.get("/health")
         assert response.get_json()["provider"] == "local"
+
+
+@pytest.mark.unit
+def test_pcm_rms_without_audioop():
+    module = _load_whisper_server({})
+    assert module._pcm_rms(b"\x64\x00\x9c\xff" * 10, 2) == 100
+    assert module._pcm_rms(b"", 2) == 0
+    assert module._pcm_rms(b"\x00", 1) is None
+    assert "audioop" not in WHISPER_SERVER_PATH.read_text(encoding="utf-8")

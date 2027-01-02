@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import math
 import os
+import struct
 import tempfile
 import logging
 import threading
@@ -47,6 +49,16 @@ WHISPER_INITIAL_PROMPT = os.getenv(
 _openai_client = None
 _local_model = None
 _transcribe_lock = threading.Lock()
+
+
+def _pcm_rms(pcm, sample_width):
+    if sample_width != 2:
+        return None
+    count = len(pcm) // 2
+    if not count:
+        return 0
+    samples = struct.unpack(f"<{count}h", pcm[: count * 2])
+    return math.isqrt(sum(sample * sample for sample in samples) // count)
 
 
 def _use_openai_api() -> bool:
@@ -127,11 +139,9 @@ def transcribe():
             full_prompt = (WHISPER_INITIAL_PROMPT or "").strip()
             prompt = select_whisper_prompt(full_prompt, duration_sec)
         try:
-            import audioop
-
             with wave.open(tmp_path, "rb") as wav_file:
                 pcm = wav_file.readframes(wav_file.getnframes())
-                rms = audioop.rms(pcm, wav_file.getsampwidth())
+                rms = _pcm_rms(pcm, wav_file.getsampwidth())
             log_clip_metrics(
                 {
                     "duration_sec": duration_sec,
