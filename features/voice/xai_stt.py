@@ -1,5 +1,6 @@
 from typing import Dict, List, Optional, Tuple
 
+from chatbot.provider_errors import INVALID_RESPONSE, MISSING_KEY, ProviderError, classify_body_error
 from chatbot.xai_config import post_xai_json, xai_api_key_from_env, xai_setting
 from features.voice.openai_whisper_api import TRANSCRIPTION_TIMEOUT
 
@@ -24,7 +25,7 @@ def xai_stt_keyterms() -> List[str]:
 def transcribe_xai(audio_bytes: bytes, language: Optional[str] = None) -> str:
     api_key = xai_api_key_from_env()
     if not api_key:
-        raise RuntimeError("XAI_API_KEY not set for xAI STT")
+        raise ProviderError(MISSING_KEY, "XAI_API_KEY not set for xAI STT")
     fields: List[Tuple[str, str]] = [("model", xai_setting("XAI_STT_MODEL", DEFAULT_XAI_STT_MODEL))]
     if language:
         fields += [("language", language), ("format", "true")]
@@ -36,4 +37,9 @@ def transcribe_xai(audio_bytes: bytes, language: Optional[str] = None) -> str:
         data=fields,
         files={"file": ("audio.wav", audio_bytes, "audio/wav")},
     )
-    return (body.get("text") or "").strip()
+    if body.get("error"):
+        raise ProviderError(classify_body_error(str(body["error"])), "xAI /stt returned an error")
+    text = body.get("text") or ""
+    if not isinstance(text, str):
+        raise ProviderError(INVALID_RESPONSE, "xAI /stt returned an unexpected transcript")
+    return text.strip()

@@ -61,7 +61,7 @@ def _wav(duration_ms=500, rate=16000):
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for name in ("MODEL_PROVIDER", "WHISPER_PROVIDER", "TTS_PROVIDER", "XAI_API_KEY", "XAI_BASE_URL",
-                 "XAI_MODEL", "XAI_STT_MODEL", "XAI_TTS_VOICE", "OPENAI_API_KEY", "WHISPER_MODEL",
+                 "XAI_MODEL", "XAI_STT_MODEL", "XAI_TTS_VOICE", "OPENAI_API_KEY", "WHISPER_MODEL", "WHISPER_SIDECAR_PROVIDER",
                  "PIPER_API_URL", "PIPER_MODEL_PATH", "ESPEAK_DATA"):
         monkeypatch.delenv(name, raising=False)
 
@@ -387,7 +387,6 @@ class TestProviders:
         ("openai-api", "whisper-1", "missing_key"),
         ("zhipu", "glm-asr-2512", "missing_key"),
         ("openai", "medium", "missing_dependency"),
-        ("xai", "grok-voice-transcribe-2.0", "RuntimeError"),
     ])
     async def test_stt_setup_errors(self, perf, provider, model, error):
         with patch("features.voice.voice_commands.whisper", None):
@@ -397,7 +396,7 @@ class TestProviders:
 
     @pytest.mark.parametrize("provider", ["sidecar", "zhipu"])
     async def test_stt_http_errors(self, perf, monkeypatch, provider):
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("WHISPER_SIDECAR_PROVIDER", "openai-api")
         sink = _sink(provider, zhipu_key="zhipu-key")
         with patch("aiohttp.ClientSession", return_value=_aiohttp_session(status=502)):
             await sink._transcribe_audio(io.BytesIO(_wav()))
@@ -474,9 +473,11 @@ class TestRedaction:
         http.reply({"error": leak}, status=500)
         http.reply({"error": leak}, status=403)
         sink = _sink(chatbot=XAIChatbot(FAKE_KEY), providers={"xai": XAITTSClient(FAKE_KEY)})
-        await sink._transcribe_audio(io.BytesIO(_wav()))
+        with patch("aiohttp.ClientSession", return_value=_aiohttp_session(status=401)):
+            await sink._transcribe_audio(io.BytesIO(_wav()))
         await sink._handle_listening_mode(_member(), TRANSCRIPT)
         assert [r["error"] for r in perf.records] == ["http_401", "http_500", "http_403"]
+        assert perf.records[0]["fallback_reason"] == "auth_error"
         output = "\n".join(perf.lines)
         for secret in (FAKE_KEY, "Bearer", "Authorization", TRANSCRIPT, REPLY):
             assert secret not in output
@@ -507,20 +508,20 @@ class TestSidecarsAndRoutes:
         self._transcribe(whisper_server)
         ok, failed = perf.records
         assert (ok["utterance_id"], ok["stage"], ok["component"]) == ("u1", "stt", "whisper-sidecar")
-        assert (ok["provider"], ok["model"], ok["fallback_reason"]) == ("local", "base", "missing_key")
+        assert (ok["provider"], ok["model"], ok["fallback_reason"]) == ("local", "base", "none")
         assert ok["text_len"] == str(len(TRANSCRIPT))
         assert (failed["error"], failed["ok"]) == ("RuntimeError", "false")
         assert failed["utterance_id"] != "none"
 
     def test_whisper_sidecar_openai(self, perf):
-        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret"})
+        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret", "WHISPER_SIDECAR_PROVIDER": "openai-api"})
         with patch.object(server, "transcribe_openai_whisper", return_value=TRANSCRIPT):
             self._transcribe(server)
         assert (perf.records[0]["provider"], perf.records[0]["model"]) == ("openai-api", "whisper-1")
         assert "sk-sidecar-secret" not in perf.lines[0]
 
-    def test_whisper_sidecar_forced_local(self, perf):
-        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret", "WHISPER_PROVIDER": "xai"})
+    def test_whisper_sidecar_ignores_openai_key(self, perf):
+        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret"})
         server._local_model = MagicMock()
         server._local_model.transcribe.return_value = {"text": TRANSCRIPT}
         self._transcribe(server)

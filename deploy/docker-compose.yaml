@@ -17,7 +17,7 @@ services:
       - OMNIVOICE_API_URL=${OMNIVOICE_API_URL:-http://omnivoice-tts:5003}
       - OMNIVOICE_TIMEOUT=${OMNIVOICE_TIMEOUT:-90}
     ports:
-      - "5000:5000"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5000:5000"
     volumes:
       - ../tangerina_persona.txt:/app/chatbot/tangerina_persona.txt:ro
       - ../logs:/app/logs
@@ -47,7 +47,7 @@ services:
       - PIPER_MODEL_PATH=${PIPER_MODEL_PATH:-/app/models/pt_BR-faber-medium.onnx}
       - ESPEAK_DATA=/usr/local/share/piper/espeak-ng-data
     ports:
-      - "5001:5001"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5001:5001"
     volumes:
       - piper_models:/app/models
     networks:
@@ -77,7 +77,7 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       - HF_ENDPOINT=${HF_ENDPOINT:-}
     ports:
-      - "5003:5003"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5003:5003"
     volumes:
       - omnivoice_cache:/app/cache/huggingface
     networks:
@@ -96,7 +96,7 @@ services:
     container_name: tangerina-chromadb-viz
     restart: unless-stopped
     ports:
-      - "8501:8501"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:8501:8501"
     volumes:
       - chromadb_data:/data/chromadb
     networks:
@@ -107,89 +107,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
-
-  tangerina-test:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: test
-    container_name: tangerina-test
-    environment:
-      - PYTHONPATH=/app
-      - DISCORD_TOKEN=test_token_not_used
-      - ZHIPUAI_API_KEY=test_key_not_used
-    volumes:
-      - ../tests:/app/tests
-      - ../htmlcov:/app/htmlcov
-    networks:
-      - tangerina-network
-    command: >
-      pytest tests/
-      -v
-      --cov=chatbot
-      --cov=features
-      --cov=flask_routes
-      --cov-report=term
-      --cov-report=html
-      --cov-report=xml
-      --cov-fail-under=70
-    profiles:
-      - test
-
-  tangerina-test-unit:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: test
-    container_name: tangerina-test-unit
-    environment:
-      - PYTHONPATH=/app
-    volumes:
-      - ../tests:/app/tests
-      - ../deploy:/app/deploy:ro
-      - ../scripts:/app/scripts:ro
-    networks:
-      - tangerina-network
-    command: pytest tests/unit/ -v -m unit
-    profiles:
-      - test-unit
-
-  tangerina-test-integration:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: test
-    container_name: tangerina-test-integration
-    environment:
-      - PYTHONPATH=/app
-      - DISCORD_TOKEN=test_token_not_used
-      - ZHIPUAI_API_KEY=test_key_not_used
-    volumes:
-      - ../tests:/app/tests
-    networks:
-      - tangerina-network
-    command: pytest tests/integration/ -v -m integration
-    profiles:
-      - test-integration
-
-  tangerina-test-watch:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: test
-    container_name: tangerina-test-watch
-    environment:
-      - PYTHONPATH=/app
-    volumes:
-      - ../tests:/app/tests
-      - ../chatbot:/app/chatbot
-      - ../features:/app/features
-      - ../flask_routes.py:/app/flask_routes.py
-    networks:
-      - tangerina-network
-    command: pytest tests/ -v --cov=chatbot --cov=features --cov=flask_routes -f
-    profiles:
-      - test-watch
 
 networks:
   tangerina-network:
