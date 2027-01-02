@@ -2,7 +2,7 @@ import re
 import logging
 import discord
 from typing import Optional, Dict, Any, Tuple
-from features.music.music_bot import MusicBot, YTDLSource, FFMPEG_OPTIONS
+from features.music.music_bot import MusicBot, YTDLSource, FFMPEG_OPTIONS, stop_playback
 
 logger = logging.getLogger(__name__)
 
@@ -171,13 +171,13 @@ class MusicService:
         if guild_id not in self.music_bot.voice_clients:
             return {'success': False, 'error': 'Bot not in voice channel'}
 
-        self.music_bot.voice_clients[guild_id].stop()
+        stop_playback(self.music_bot.voice_clients[guild_id])
         self.music_bot.queues[guild_id] = []
         return {'success': True, 'message': 'Music stopped and queue cleared'}
 
     async def skip_music(self, guild_id: int) -> Dict[str, Any]:
         if guild_id in self.music_bot.voice_clients and self.music_bot.voice_clients[guild_id].is_playing():
-            self.music_bot.voice_clients[guild_id].stop()
+            stop_playback(self.music_bot.voice_clients[guild_id])
             return {'success': True, 'message': 'Skipped current song'}
         return {'success': False, 'error': 'No music playing'}
 

@@ -4,17 +4,21 @@ import threading
 from functools import partial
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+from discord.ext.voice_recv import VoiceRecvClient
 import pytest
 import requests
 
 from chatbot.model_helper import DEFAULT_PERSONA_FALLBACK, load_tangerina_persona, normalize_context
 from chatbot.xai_integration import XAIChatbot
 from features.discord.chatbot_reply import should_respond_with_chatbot
+from features.music.music_bot import stop_playback
+from features.music.music_service import MusicService
 from features.tts.http_tts import HttpTTSClient
 from features.tts.piper_tts import PiperTTS
+from features.tts.tts_handler import _play_tts_with_mixing
 from features.voice.openai_whisper_api import transcribe_openai_whisper
 
 pytestmark = pytest.mark.unit
@@ -110,3 +114,41 @@ def test_piper_removes_temp_file_on_timeout(temp_dir, monkeypatch):
         with pytest.raises(RuntimeError, match="timed out"):
             piper.generate_speech("oi")
     assert not list(temp_dir.iterdir())
+
+
+def _receiving_client():
+    voice_client = VoiceRecvClient.__new__(VoiceRecvClient)
+    voice_client._player = MagicMock()
+    voice_client._reader = MagicMock()
+    return voice_client
+
+
+async def _mix_tts(music_service):
+    music_service.music_bot.main_loop = None
+    with patch("features.tts.tts_handler.MixedAudioSource"), patch("asyncio.sleep", AsyncMock()):
+        await _play_tts_with_mixing(
+            1, music_service.music_bot.voice_clients[1], {"url": "https://example.com"}, "tts.wav",
+            None, music_service.music_bot, MagicMock(), MagicMock(), 0.2, MagicMock(),
+        )
+
+
+@pytest.mark.parametrize("action", [
+    lambda service: service.stop_music(1),
+    lambda service: service.skip_music(1),
+    _mix_tts,
+])
+async def test_stopping_music_keeps_voice_receive(action):
+    voice_client = _receiving_client()
+    player = voice_client._player
+    service = MusicService(MagicMock(), MagicMock(voice_clients={1: voice_client}, queues={}))
+    with patch.object(VoiceRecvClient, "play"):
+        await action(service)
+    player.stop.assert_called_once()
+    voice_client._reader.stop.assert_not_called()
+
+
+def test_stop_playback_supports_plain_voice_client():
+    voice_client = discord.VoiceClient.__new__(discord.VoiceClient)
+    player = voice_client._player = MagicMock()
+    stop_playback(voice_client)
+    player.stop.assert_called_once()
