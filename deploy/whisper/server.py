@@ -86,7 +86,7 @@ def _inference_stage(duration_sec: float):
         "openai-api" if use_api else "local",
         WHISPER_API_MODEL if use_api else WHISPER_MODEL_NAME,
         audio_in_ms=round(duration_sec * 1000),
-        fallback_reason=None if use_api else "missing_key",
+        fallback_reason=None if use_api or FORCE_LOCAL_WHISPER else "missing_key",
         component="whisper-sidecar",
     )
 

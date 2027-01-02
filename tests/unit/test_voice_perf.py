@@ -452,6 +452,13 @@ class TestSidecarsAndRoutes:
         assert (perf.records[0]["provider"], perf.records[0]["model"]) == ("openai-api", "whisper-1")
         assert "sk-sidecar-secret" not in perf.lines[0]
 
+    def test_whisper_sidecar_forced_local(self, perf):
+        server = _load_whisper_server({"OPENAI_API_KEY": "sk-sidecar-secret", "WHISPER_PROVIDER": "xai"})
+        server._local_model = MagicMock()
+        server._local_model.transcribe.return_value = {"text": TRANSCRIPT}
+        self._transcribe(server)
+        assert (perf.records[0]["provider"], perf.records[0]["fallback"]) == ("local", "false")
+
     def test_piper_sidecar_errors(self, perf, piper_server):
         client = piper_server.app.test_client()
         piper_server.subprocess.run.side_effect = [

@@ -17,7 +17,7 @@ Each voice stage writes one `[voice-perf]` line in `key=value` form. Logging is 
 Fallback and sidecar lines:
 
 ```text
-[voice-perf] utterance_id=7c41d09e55a2 stage=stt component=whisper-sidecar provider=local model=base audio_in_ms=1900 latency_ms=2310 text_len=24 fallback=true fallback_reason=missing_key error=none ok=true
+[voice-perf] utterance_id=7c41d09e55a2 stage=stt component=whisper-sidecar provider=local model=base audio_in_ms=1900 latency_ms=2310 text_len=24 fallback=false fallback_reason=none error=none ok=true
 [voice-perf] utterance_id=7c41d09e55a2 stage=stt provider=sidecar model=base audio_in_ms=1900 latency_ms=2342 text_len=24 fallback=true fallback_reason=missing_key error=none ok=true
 [voice-perf] utterance_id=7c41d09e55a2 stage=tts component=piper-sidecar provider=piper model=pt_BR-faber-medium audio_in_ms=none audio_out_ms=2050 latency_ms=480 text_len=27 fallback=false fallback_reason=none error=none ok=true
 [voice-perf] utterance_id=7c41d09e55a2 stage=tts provider=piper model=pt_BR-faber-medium audio_in_ms=none audio_out_ms=2050 latency_ms=497 text_len=27 fallback=true fallback_reason=missing_key error=none ok=true
@@ -31,7 +31,7 @@ Fallback and sidecar lines:
 - `text_len` is the transcript length for `stt` and `wake`, and the reply length for the other stages.
 - `audio_in_ms` is the duration of audio entering a stage. `audio_out_ms` appears only on `tts` and is the duration of the generated audio.
 - `model` is the voice id for xAI TTS, which has no model parameter. For sidecar providers the bot reports the model from its own environment, and the sidecar line reports the model it ran.
-- `fallback_reason` values: `missing_key`, `unknown_provider`, `model_error`, `mixing_failed`.
+- `fallback_reason` values: `missing_key`, `unknown_provider`, `model_error`, `mixing_failed`. When xAI falls back to the Whisper sidecar, the bot line carries `missing_key`. The sidecar line carries it only when the sidecar itself lacks `OPENAI_API_KEY` outside xAI mode.
 - `error` is a short code such as `http_429`, `timeout`, `connection_error`, `not_configured` or an exception class name. Lines carry no keys, auth headers or message text.
 - Fields that do not apply are `none`.
 
