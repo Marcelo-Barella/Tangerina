@@ -94,14 +94,14 @@ def drop_completed_actions(provider: BaseChatbot, completion: SimpleNamespace) -
             logger.info(f"Skipping {parsed[0]}: already executed before chat fallback")
             continue
         kept.append(tool_call)
-    text_call = None if message.tool_calls or not message.content else provider._parse_tool_call_from_text(message.content)
+    if message.tool_calls and not kept:
+        choice.finish_reason = "stop"
+    message.tool_calls = kept
+    text_call = provider._parse_tool_call_from_text(message.content) if message.content and not kept else None
     if text_call and is_completed(text_call[0]):
         logger.info(f"Skipping {text_call[0]}: already executed before chat fallback")
         message.content = ""
         choice.finish_reason = "stop"
-    elif message.tool_calls and not kept:
-        choice.finish_reason = "stop"
-    message.tool_calls = kept
     return completion
 
 

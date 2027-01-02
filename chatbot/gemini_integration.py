@@ -259,7 +259,10 @@ class GeminiChatbot(BaseChatbot):
     def limit_to_single_attempt(self, timeout: float) -> None:
         super().limit_to_single_attempt(timeout)
         self.client = genai.Client(
-            api_key=self.api_key, http_options=types.HttpOptions(timeout=int(timeout * 1000))
+            api_key=self.api_key,
+            http_options=types.HttpOptions(
+                timeout=int(timeout * 1000), retry_options=types.HttpRetryOptions(attempts=1)
+            ),
         )
     
     def _get_models_to_try(self) -> List[str]:

@@ -381,6 +381,7 @@ class TestNoRepeatedSideEffects:
         (_completion(REPLY, calls=[("MusicSkip", {"guild_id": 1})]), REPLY),
         (_completion(calls=[("MusicSkip", {"guild_id": 1}), ("MusicPause", {"guild_id": 1})]), REPLY),
         (_completion('MusicSkip {"guild_id": 1}'), "Ação executada."),
+        (_completion('MusicSkip {"guild_id": 1}', calls=[("MusicSkip", {"guild_id": 1})]), "Ação executada."),
     ])
     async def test_repeated_action_is_not_executed(self, http, repeat, expected):
         http.reply(_tool_reply("c1", "MusicSkip", '{"guild_id": 1}'))
@@ -496,7 +497,8 @@ class TestFallbackProviders:
         assert names == ["zhipu", "gemini", "openai"]
         for bot in (openai_bot, zhipu_bot):
             assert (bot.client.max_retries, bot.client.timeout) == (0, XAI_CHAT_TIMEOUT)
-        assert gemini_bot.client._api_client._http_options.timeout == XAI_CHAT_TIMEOUT * 1000
+        options = gemini_bot.client._api_client._http_options
+        assert (options.timeout, options.retry_options.attempts) == (XAI_CHAT_TIMEOUT * 1000, 1)
 
     def test_unconfigurable_provider_is_skipped(self):
         broken = MagicMock()
