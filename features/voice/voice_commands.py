@@ -63,6 +63,7 @@ from chatbot.xai_config import xai_fallback_reason, xai_setting
 from features.voice_perf import (
     current_utterance_id,
     record_error,
+    record_sidecar_model,
     utterance_headers,
     utterance_scope,
     voice_stage,
@@ -563,6 +564,7 @@ class VoiceCommandSink(BaseSink):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, headers=utterance_headers(), data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
+                    record_sidecar_model(response.headers)
                     if response.status == 200:
                         result = await response.json()
                         text = result.get('text', '').strip()
@@ -822,8 +824,11 @@ class VoiceCommandSink(BaseSink):
                 perf.fail('not_configured')
             return
         voice_client = self.music_service.music_bot.voice_clients.get(self.guild_id)
-        if voice_client and voice_client.is_connected():
-            await self.speak_tts_func(self.guild_id, voice_client.channel.id, response, tts_provider)
+        if not voice_client or not voice_client.is_connected():
+            with voice_stage('playback', 'discord', text=response) as perf:
+                perf.fail('voice_disconnected')
+            return
+        await self.speak_tts_func(self.guild_id, voice_client.channel.id, response, tts_provider)
 
     def _start_health_monitor(self) -> None:
         if self._health_monitor_started:

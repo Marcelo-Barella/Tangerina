@@ -32,11 +32,21 @@ def _wav_duration_ms(path: str) -> str:
         return "none"
 
 
+def _model_name() -> str:
+    return re.sub(r"[^A-Za-z0-9._:/,+-]", "_", Path(PIPER_MODEL_PATH).stem)[:64]
+
+
+@app.after_request
+def _report_model(response: Response) -> Response:
+    response.headers["X-Voice-Model"] = _model_name()
+    return response
+
+
 def _log_perf(text: str, started_at: float, audio_path: Optional[str] = None, error: Optional[str] = None) -> None:
     utterance_id = request.headers.get("X-Utterance-Id", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", utterance_id):
         utterance_id = uuid.uuid4().hex[:12]
-    model = re.sub(r"[^A-Za-z0-9._:/,+-]", "_", Path(PIPER_MODEL_PATH).stem)[:64]
+    model = _model_name()
     latency_ms = round((time.perf_counter() - started_at) * 1000)
     audio_out_ms = _wav_duration_ms(audio_path) if audio_path else "none"
     line = (

@@ -2,7 +2,7 @@ import os
 import tempfile
 from typing import Optional
 
-from features.voice_perf import utterance_headers
+from features.voice_perf import record_sidecar_model, utterance_headers
 
 try:
     import requests
@@ -34,6 +34,8 @@ class HttpTTSClient:
                 timeout=self.timeout,
                 stream=True,
             )
+
+            record_sidecar_model(response.headers)
 
             if response.status_code != 200:
                 try:
