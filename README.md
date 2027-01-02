@@ -35,7 +35,7 @@ flowchart LR
     Bot --> Mem[(ChromaDB)]
 ```
 
-**Fluxo de texto:** quando uma mensagem contém "tangerina", menciona o bot ou o cargo dele, ou chega por DM, o chatbot escolhido processa o pedido, executa ferramentas (música, canais de voz, TTS, busca na web) e responde no mesmo canal.
+**Fluxo de texto:** quando uma mensagem contém "tangerina", menciona o bot ou o cargo dele, ou chega por DM, o chatbot escolhido processa o pedido, executa ferramentas (música, canais de voz, TTS, busca na web) e responde no mesmo canal. Menções a `@everyone` e `@here` não acionam o bot.
 
 **Fluxo de voz:**
 
@@ -557,6 +557,7 @@ Para conversar com o chatbot, diga "tangerina", espere o aviso sonoro e então f
 
 ### Notas
 
+- O bot continua ouvindo depois que a música para, é pulada ou é interrompida por uma resposta falada
 - O bot captura a fala inteira e a processa quando você para de falar. Áudio contínuo por mais de 60 s é dividido em um ponto silencioso
 - As confirmações dos comandos de música são enviadas no primeiro canal de texto disponível
 - Múltiplos usuários podem usar comandos de voz no mesmo canal. As transcrições são feitas uma por vez
@@ -582,7 +583,7 @@ O bot utiliza um arquivo de persona personalizado para definir o comportamento e
 O arquivo deve conter texto em português brasileiro descrevendo a personalidade, estilo de comunicação e características da Tangerina.
 
 **Fallback:**
-Se o arquivo não for encontrado, o bot utilizará uma persona padrão embutida no código.
+Se o arquivo não for encontrado ou estiver vazio, o bot utilizará uma persona padrão embutida no código.
 
 **Importante:** Crie o arquivo com conteúdo antes de iniciar o Docker. Se ele não existir, o Docker cria um diretório com esse nome.
 
@@ -1210,6 +1211,8 @@ curl -X POST http://localhost:5000/stt/transcribe -F "file=@preview.wav;type=aud
   ]
 }
 ```
+
+Em `context`, `"role": "assistant"` marca uma mensagem como resposta do bot. Os demais itens são tratados como mensagens do usuário.
 
 **Resposta (Sucesso):**
 ```json

@@ -40,7 +40,7 @@ Guidance for coding agents working on Tangerina, a Brazilian Portuguese Discord 
 
 ### Text flow
 
-A message triggers the bot when it contains "tangerina", mentions the bot or its role, or is a DM. `BaseChatbot.generate_response_with_tools` runs the tool loop against `MusicService` and TTS, and `post_chatbot_reply` posts the result.
+A message triggers the bot when it contains "tangerina", mentions the bot or its role, or is a DM. `@everyone` and `@here` do not count as mentions. `BaseChatbot.generate_response_with_tools` runs the tool loop against `MusicService` and TTS, and `post_chatbot_reply` posts the result.
 
 ### Voice flow
 
@@ -55,6 +55,7 @@ Each stage logs one `[voice-perf]` line. See [docs/voice-perf.md](docs/voice-per
 ### Invariants
 
 - Keep blocking I/O and inference off the event loop. Use `asyncio.to_thread`.
+- Stop audio with `stop_playback` from `features/music/music_bot.py`. `VoiceRecvClient.stop()` also stops voice receive.
 - `discord.py`, `davey` and `discord-ext-voice-recv` are pinned because `dave.py` and `voice_recv_patches.py` patch their internals. Revalidate those patches before changing a pin.
 - Keep `features/voice_perf.py`, `whisper_stt.py` and `openai_whisper_api.py` importable without bot dependencies or `chatbot/`. The Whisper image copies `features/` and imports its server at build time.
 - `.dockerignore` is an allowlist. Add any new top-level path that a Dockerfile copies. `deploy/Dockerfile` copies only `app.py`, `flask_routes.py`, `chatbot/` and `features/` into the runtime image.
