@@ -10,6 +10,7 @@ import discord
 from chatbot.provider_errors import ProviderError
 from chatbot.xai_config import XAI_PROVIDER, xai_fallback_reason
 from features.tts.http_tts import cleanup_tts_file
+from features.music.music_bot import stop_playback
 from features.voice_perf import (
     VoiceStage,
     record_provider_fallback,
@@ -193,7 +194,7 @@ async def _play_tts_with_mixing(
             loop = music_bot.main_loop or asyncio.get_running_loop()
             loop.call_soon_threadsafe(asyncio.create_task, _resume_music_after_tts(guild_id, current_song, voice_client, music_bot, YTDLSource))
 
-    voice_client.stop()
+    stop_playback(voice_client)
     await asyncio.sleep(MIXED_AUDIO_DELAY)
 
     try:

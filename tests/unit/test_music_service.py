@@ -436,7 +436,7 @@ class TestStopMusic:
         result = await music_service.stop_music(TEST_GUILD_ID)
 
         assert result['success'] is True
-        voice_client.stop.assert_called_once()
+        voice_client.stop_playing.assert_called_once()
         assert mock_music_bot.queues[TEST_GUILD_ID] == []
 
 
@@ -457,7 +457,7 @@ class TestSkipMusic:
         result = await music_service.skip_music(TEST_GUILD_ID)
 
         assert result['success'] is True
-        voice_client.stop.assert_called_once()
+        voice_client.stop_playing.assert_called_once()
 
 
 class TestPauseMusic:

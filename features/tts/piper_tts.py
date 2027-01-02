@@ -63,6 +63,7 @@ class PiperTTS:
             
             return output_path
         except subprocess.TimeoutExpired:
+            cleanup_tts_file(output_path)
             raise RuntimeError("TTS generation timed out")
         except Exception:
             cleanup_tts_file(output_path)

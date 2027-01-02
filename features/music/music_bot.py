@@ -81,6 +81,10 @@ class YTDLSource(discord.PCMVolumeTransformer):
         return None
 
 
+def stop_playback(voice_client: discord.VoiceClient) -> None:
+    getattr(voice_client, 'stop_playing', voice_client.stop)()
+
+
 class MusicBot:
     def __init__(self, bot_instance):
         self.bot = bot_instance

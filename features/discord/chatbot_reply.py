@@ -51,13 +51,21 @@ def _bot_role_mentioned(message: Any) -> bool:
     )
 
 
+def _bot_user_mentioned(message: Any, bot_user: Any) -> bool:
+    if not bot_user:
+        return False
+    if getattr(message, "mention_everyone", False) is True:
+        return any(user.id == bot_user.id for user in message.mentions)
+    return bot_user.mentioned_in(message)
+
+
 def should_respond_with_chatbot(message: Any, bot_user: Any = None) -> bool:
     if message.author.bot:
         return False
     content = (message.content or "").lower().strip()
     return (
         "tangerina" in content
-        or (bot_user and bot_user.mentioned_in(message))
+        or _bot_user_mentioned(message, bot_user)
         or _bot_role_mentioned(message)
         or message.guild is None
     )
