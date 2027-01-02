@@ -20,7 +20,6 @@ MIN_SPEECH_RMS = 300
 QUEUE_DISPLAY_LIMIT = 5
 VOLUME_MIN = 0
 VOLUME_MAX = 100
-WAKE_WORD = 'tangerina'
 OPUS_SILENCE = b'\xf8\xff\xfe'
 LISTENING_DURATION = 5.0
 CANCEL_KEYWORDS = ['cancel', 'cancelar', 'stop', 'parar', 'nevermind', 'esquece']
@@ -65,6 +64,7 @@ from features.voice.openai_whisper_api import (
     build_openai_whisper_client,
     transcribe_openai_whisper,
 )
+from features.voice.wake_word import WAKE_WORD, command_after_wake_word
 from features.voice.whisper_stt import (
     compute_clip_metrics,
     filter_transcript,
@@ -340,13 +340,10 @@ class VoiceCommandSink(BaseSink):
             logger.error(f"Error processing speech from {member.display_name}: {e}")
 
     async def _route_speech(self, member: discord.Member, text: str) -> None:
-        text_lower = text.lower().strip()
+        command_text = command_after_wake_word(text)
         is_listening = self.listening_mode.get(member.id, False)
         
-        if WAKE_WORD in text_lower:
-            wake_word_index = text_lower.find(WAKE_WORD)
-            command_text = text[wake_word_index + len(WAKE_WORD):].strip()
-            command_text = re.sub(r'^[,.\s]+', '', command_text)
+        if command_text is not None:
             
             if command_text and not is_listening:
                 await self._handle_voice_command(member, command_text)
