@@ -360,7 +360,6 @@ class TestProviders:
         ("openai-api", "whisper-1", "missing_key"),
         ("zhipu", "glm-asr-2512", "missing_key"),
         ("openai", "medium", "missing_dependency"),
-        ("xai", "grok-voice-transcribe-2.0", "RuntimeError"),
     ])
     async def test_stt_setup_errors(self, perf, provider, model, error):
         with patch("features.voice.voice_commands.whisper", None):
@@ -431,9 +430,11 @@ class TestRedaction:
         http.reply({"error": leak}, status=500)
         http.reply({"error": leak}, status=403)
         sink = _sink(chatbot=XAIChatbot(FAKE_KEY), providers={"xai": XAITTSClient(FAKE_KEY)})
-        await sink._transcribe_audio(io.BytesIO(_wav()))
+        with patch("aiohttp.ClientSession", return_value=_aiohttp_session(status=401)):
+            await sink._transcribe_audio(io.BytesIO(_wav()))
         await sink._handle_listening_mode(_member(), TRANSCRIPT)
         assert [r["error"] for r in perf.records] == ["http_401", "http_500", "http_403"]
+        assert perf.records[0]["fallback_reason"] == "auth_error"
         output = "\n".join(perf.lines)
         for secret in (FAKE_KEY, "Bearer", "Authorization", TRANSCRIPT, REPLY):
             assert secret not in output

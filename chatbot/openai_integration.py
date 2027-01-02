@@ -16,6 +16,10 @@ class OpenAIChatbot(BaseChatbot):
     def _initialize_client(self, api_key: str):
         self.client = OpenAI(api_key=api_key)
 
+    def limit_to_single_attempt(self, timeout: float) -> None:
+        super().limit_to_single_attempt(timeout)
+        self.client = self.client.with_options(max_retries=0, timeout=timeout)
+
     def _get_models_to_try(self) -> List[str]:
         model = os.getenv('OPENAI_MODEL', 'gpt-4o-mini')
         return [model]

@@ -59,8 +59,10 @@ try:
 except ImportError:
     OpusError = Exception
 
+from chatbot.provider_errors import ProviderError
 from chatbot.xai_config import xai_fallback_reason, xai_setting
 from features.voice_perf import (
+    record_provider_fallback,
     current_utterance_id,
     record_error,
     utterance_headers,
@@ -511,12 +513,16 @@ class VoiceCommandSink(BaseSink):
             record_error(e)
             return None
 
-    async def _transcribe_xai(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
+    async def _transcribe_xai(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
         try:
             text = await asyncio.to_thread(
                 transcribe_xai, audio_data.getvalue(), DEFAULT_WHISPER_LANGUAGE or None
             )
             return text or None
+        except ProviderError as e:
+            logger.warning(f"xAI STT transcription error ({e.reason}), falling back to local Whisper: {e}")
+            record_provider_fallback('sidecar', os.getenv('WHISPER_MODEL', 'base'), e.reason)
+            return await self._transcribe_sidecar(audio_data, whisper_prompt)
         except Exception as e:
             logger.error(f"xAI STT transcription error: {e}")
             record_error(e)

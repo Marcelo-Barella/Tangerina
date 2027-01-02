@@ -200,6 +200,14 @@ def voice_stage(stage: str, provider: str, model: Optional[str] = None, **fields
         perf.finish()
 
 
+def record_provider_fallback(provider: str, model: Optional[str], reason: str) -> None:
+    perf = _active_stage.get()
+    if perf:
+        perf.provider = provider
+        perf.model = model
+        perf.mark_fallback(reason)
+
+
 def record_error(error: Union[BaseException, str]) -> None:
     perf = _active_stage.get()
     if perf:

@@ -18,6 +18,10 @@ class ZhipuChatbot(BaseChatbot):
     def _initialize_client(self, api_key: str):
         self.client = ZhipuAI(api_key=api_key)
 
+    def limit_to_single_attempt(self, timeout: float) -> None:
+        super().limit_to_single_attempt(timeout)
+        self.client = ZhipuAI(api_key=self.client.api_key, max_retries=0, timeout=timeout)
+
     def _get_models_to_try(self) -> List[str]:
         return [self.model] + [m for m in self._fallback_models if m != self.model]
 
@@ -51,6 +55,8 @@ class ZhipuChatbot(BaseChatbot):
                 return response
             except Exception as api_error:
                 last_error = api_error
+                if self._should_stop_model_search(api_error):
+                    break
                 continue
         
         raise last_error if last_error else Exception("All model names failed")

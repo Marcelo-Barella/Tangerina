@@ -1,6 +1,7 @@
 import struct
-from typing import Optional
+from typing import Any, Optional
 
+from chatbot.provider_errors import INVALID_RESPONSE, ProviderError
 from chatbot.xai_config import post_xai, xai_setting
 from features.tts.http_tts import ensure_output_path
 
@@ -28,8 +29,9 @@ def normalize_wav_header(audio: bytes) -> bytes:
 
 
 class XAITTSClient:
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, fallback_client: Optional[Any] = None):
         self.api_key = api_key
+        self.fallback_client = fallback_client
         self.voice = xai_setting("XAI_TTS_VOICE", DEFAULT_XAI_TTS_VOICE)
 
     def generate_speech(self, text: str, output_path: Optional[str] = None) -> str:
@@ -47,7 +49,9 @@ class XAITTSClient:
             },
         )
         if not response.content:
-            raise RuntimeError("Received empty audio from xAI TTS API")
+            raise ProviderError(INVALID_RESPONSE, "Received empty audio from xAI TTS API")
+        if response.content[:4] != b"RIFF":
+            raise ProviderError(INVALID_RESPONSE, "Received non-WAV audio from xAI TTS API")
         path = ensure_output_path(output_path)
         with open(path, "wb") as handle:
             handle.write(normalize_wav_header(response.content))

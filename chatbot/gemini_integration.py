@@ -253,7 +253,14 @@ class GeminiChatbot(BaseChatbot):
         super().__init__(api_key, bot_instance, music_bot_instance, memory_manager, web_search_service)
     
     def _initialize_client(self, api_key: str):
+        self.api_key = api_key
         self.client = genai.Client(api_key=api_key)
+
+    def limit_to_single_attempt(self, timeout: float) -> None:
+        super().limit_to_single_attempt(timeout)
+        self.client = genai.Client(
+            api_key=self.api_key, http_options=types.HttpOptions(timeout=int(timeout * 1000))
+        )
     
     def _get_models_to_try(self) -> List[str]:
         return ['gemini-2.5-flash-lite', 'gemini-2.0-flash-exp']
@@ -298,6 +305,8 @@ class GeminiChatbot(BaseChatbot):
             except Exception as api_error:
                 errors_by_model.append(f"{model_name}: {api_error}")
                 last_error = api_error
+                if self._should_stop_model_search(api_error):
+                    break
                 continue
         
         all_errors = "; ".join(errors_by_model)
