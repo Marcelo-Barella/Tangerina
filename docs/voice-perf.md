@@ -30,9 +30,9 @@ Fallback and sidecar lines:
 - `latency_ms` is the time spent in the stage. For `llm` it includes memory lookups. For `playback` it ends when audio starts playing.
 - `text_len` is the transcript length for `stt` and `wake`, and the reply length for the other stages.
 - `audio_in_ms` is the duration of audio entering a stage. `audio_out_ms` appears only on `tts` and is the duration of the generated audio, estimated from the 128 kbps MP3 size for ElevenLabs.
-- `model` is the voice id for xAI TTS, which has no model parameter. For sidecar providers the bot reports the model from its own environment, and the sidecar line reports the model it ran.
+- `model` is the voice id for xAI TTS, which has no model parameter. For `llm` it is the model that served the last successful call, and `fallback_reason=model_error` stays set when any call in the stage used a fallback model. The Whisper and Piper sidecars return the model they ran in the `X-Voice-Model` response header, and the bot reports that value. When no such header arrives, as with a timeout, an older sidecar image or OmniVoice, the bot reports the model from its own environment.
 - `fallback_reason` values: `missing_key`, `unknown_provider`, `model_error`, `mixing_failed`. When xAI falls back to the Whisper sidecar, the bot line carries `missing_key`. The sidecar line never carries a fallback reason, because `WHISPER_SIDECAR_PROVIDER` selects its backend explicitly.
-- `error` is a short code such as `http_429`, `timeout`, `connection_error`, `not_configured` or an exception class name. Lines carry no keys, auth headers or message text.
+- `error` is a short code such as `http_429`, `timeout`, `connection_error`, `not_configured` or an exception class name. A reply dropped because the voice client disconnected writes a `playback` line with `error=voice_disconnected` and no `tts` line. Lines carry no keys, auth headers or message text.
 - Fields that do not apply are `none`.
 
 ## Greps

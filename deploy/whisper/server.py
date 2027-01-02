@@ -26,7 +26,13 @@ from features.voice.whisper_stt import (
     select_whisper_prompt,
     wav_duration_seconds,
 )
-from features.voice_perf import UTTERANCE_ID_HEADER, utterance_scope, voice_stage
+from features.voice_perf import (
+    SIDECAR_MODEL_HEADER,
+    UTTERANCE_ID_HEADER,
+    sidecar_model_header,
+    utterance_scope,
+    voice_stage,
+)
 
 try:
     import whisper
@@ -140,12 +146,22 @@ def _transcribe_local(tmp_path: str, language: str | None, prompt: str) -> str:
     return result.get("text", "").strip()
 
 
+def _inference_model() -> str:
+    return WHISPER_API_MODEL if _use_openai_api() else WHISPER_MODEL_NAME
+
+
+@app.after_request
+def _report_model(response):
+    response.headers[SIDECAR_MODEL_HEADER] = sidecar_model_header(_inference_model())
+    return response
+
+
 def _inference_stage(duration_sec: float):
     use_api = _use_openai_api()
     return voice_stage(
         "stt",
         "openai-api" if use_api else "local",
-        WHISPER_API_MODEL if use_api else WHISPER_MODEL_NAME,
+        _inference_model(),
         audio_in_ms=round(duration_sec * 1000),
         component="whisper-sidecar",
     )
