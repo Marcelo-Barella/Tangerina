@@ -128,3 +128,13 @@ jobs:
         jq -e '.services["tangerina-bot"].environment.WHISPER_PROVIDER == "xai"' resolved.json
         jq -e '.services["whisper-asr"].cpus == 1.5' resolved.json
         jq -e '[.services[].ports[].host_ip] | length == 3 and all(. == "127.0.0.1")' resolved.json
+
+    - name: Validate isolated test compose
+      run: |
+        export COMPOSE_PROJECT_NAME=tangerina COMPOSE_FILE=docker-compose.prod.yaml
+        docker compose --project-name tangerina-test --file deploy/docker-compose.test.yml config --format json > tests.json
+        jq -e '.name == "tangerina-test"' tests.json
+        jq -e '(.volumes // {}) == {}' tests.json
+        jq -e '[(.networks // {})[].name] | all(startswith("tangerina-test_"))' tests.json
+        jq -e '[.services | keys[]] | length > 0 and all(startswith("tangerina-test"))' tests.json
+        jq -e '[.services[] | (.container_name, .ports)] | all(. == null)' tests.json

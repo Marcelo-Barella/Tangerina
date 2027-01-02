@@ -78,7 +78,9 @@ The files under `deploy/` read `TANGERINA_BIND_ADDRESS` from the shell, or from 
 - Whisper models: `deploy/whisper/cache`
 - Bot logs: `logs/`
 
-`down` keeps these. `down -v` deletes the volumes. Run `./test.sh` and `make clean` away from the production host, because their clean commands also delete these volumes.
+`down` keeps these. `down -v` deletes the volumes.
+
+`./test.sh` and the `make` test targets run in a separate `tangerina-test` project defined in `deploy/docker-compose.test.yml`. That project declares no named volumes and shares no network or containers with this stack.
 
 ## Verification
 

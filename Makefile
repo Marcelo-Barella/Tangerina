@@ -12,16 +12,16 @@ help:
 	@echo "make clean             - Remove test artifacts"
 
 test:
-	cd deploy && docker-compose --profile test up --build --abort-on-container-exit tangerina-test
+	./test.sh all
 
 test-unit:
-	cd deploy && docker-compose --profile test-unit up --build --abort-on-container-exit tangerina-test-unit
+	./test.sh unit
 
 test-integration:
-	cd deploy && docker-compose --profile test-integration up --build --abort-on-container-exit tangerina-test-integration
+	./test.sh integration
 
 test-watch:
-	cd deploy && docker-compose --profile test-watch up --build tangerina-test-watch
+	./test.sh watch
 
 test-coverage: test
 	@echo "Opening coverage report..."
@@ -34,9 +34,7 @@ test-coverage: test
 	fi
 
 test-build:
-	cd deploy && docker-compose --profile test build
+	./test.sh build
 
 clean:
-	rm -rf htmlcov/ .coverage coverage.xml .pytest_cache/
-	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-	cd deploy && docker-compose --profile test --profile test-unit --profile test-integration --profile test-watch down -v 2>/dev/null || true
+	./test.sh clean
