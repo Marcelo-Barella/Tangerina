@@ -860,3 +860,11 @@ class TestGenerateResponseApiFailure:
         lookup = {"tool": "GET_UserVoiceChannel", "result": {"success": True}}
         assert reuse("EnterChannel", {"channel_id": 456}, [entered, moved]) is None
         assert reuse("EnterChannel", {"channel_id": 456}, [entered, lookup]) == entered["result"]
+
+    @pytest.mark.asyncio
+    async def test_text_enter_after_auto_enter_reuses_result(self, api_failure_chatbot):
+        executed = [{"tool": "EnterChannel", "result": {"success": True, "channel_id": 456}}]
+        api_failure_chatbot._parse_tool_call_from_text = lambda content: ("EnterChannel", {"channel_id": 456})
+        await api_failure_chatbot._handle_tool_call_from_text("enter", {}, 123, None, 789, executed, [])
+        api_failure_chatbot.music_bot.join_voice_channel.assert_not_awaited()
+        assert executed[-1]["result"] == executed[0]["result"]

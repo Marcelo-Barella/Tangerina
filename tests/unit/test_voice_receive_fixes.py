@@ -56,6 +56,15 @@ async def test_empty_transcript_is_logged_with_stereo_duration(caplog, transcrip
     sink._route_speech.assert_not_awaited()
 
 
+async def test_empty_transcript_resets_end_chime():
+    sink = _sink(None)
+    sink.listening_mode[5] = True
+    sink._play_chime = MagicMock()
+    await sink.process_speech(_member())
+    sink._play_chime.assert_called_once()
+    assert 5 not in sink._end_chime_played
+
+
 async def test_receive_stats_logged_even_when_gate_closed(caplog):
     sink = _sink("oi")
     stats = ReceiveStats()

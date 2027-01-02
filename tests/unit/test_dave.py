@@ -233,7 +233,11 @@ class TestTransitions:
         state.dave_session = _session()
         state.dave_session.prepare_transition.side_effect = ValueError("bad")
         state.dave_session.execute_transition.side_effect = [False, ValueError("bad")]
-        await websocket.received_message({"op": 21, "d": {"transition_id": 2, "protocol_version": 1}})
+        websocket.send_as_json.reset_mock()
+        await websocket.received_message({"op": 21, "d": {"transition_id": 4, "protocol_version": 1}})
+        websocket.send_as_json.assert_awaited_once_with({"op": 31, "d": {"transition_id": 4}})
+        assert not state.dave_pending_transitions
+        state.dave_pending_transitions[2] = 1
         await state._execute_transition(2)
         state.dave_pending_transitions[3] = 1
         await state._execute_transition(3)

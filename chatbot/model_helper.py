@@ -727,7 +727,9 @@ class BaseChatbot(ABC):
             return None
         
         tool_name, tool_params = parsed_tool
-        tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
+        tool_result = self._completed_enter_channel(tool_name, tool_params, tool_calls_executed)
+        if tool_result is None:
+            tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
         tool_calls_executed.append({"tool": tool_name, "parameters": tool_params, "result": tool_result})
         
         send_mensagem_executed = tool_name == "SEND_Mensagem" and tool_result.get("success")

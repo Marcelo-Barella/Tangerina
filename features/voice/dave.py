@@ -173,11 +173,14 @@ async def _receive_prepare_transition(websocket: Any, message: Dict[str, Any]) -
     state = websocket._connection
     transition_id = message["d"]["transition_id"]
     version = message["d"]["protocol_version"]
-    state.dave_pending_transitions[transition_id] = version
     try:
         state.dave_session.prepare_transition(transition_id, version)
     except Exception as error:
-        logger.warning("Failed to prepare DAVE transition %s: %s", transition_id, error)
+        logger.warning("Failed to prepare DAVE transition %s, resetting session: %s", transition_id, error)
+        await state._recover_from_invalid_commit(transition_id)
+        await websocket._hook(websocket, message)
+        return
+    state.dave_pending_transitions[transition_id] = version
     if version == 0:
         state.dave_session.set_passthrough_mode(True)
     if transition_id == 0:

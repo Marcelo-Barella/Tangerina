@@ -360,7 +360,6 @@ class VoiceCommandSink(BaseSink):
                     metrics['duration_sec'],
                     metrics['rms'],
                 )
-                return
             text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
             if not text:
                 self._end_chime_played.discard(member.id)
