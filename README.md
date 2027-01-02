@@ -297,6 +297,7 @@ O modelo de IA decide automaticamente quais ferramentas usar baseado no contexto
 - `TTS_PROVIDER` - Provedor TTS: 'elevenlabs', 'piper' ou 'omnivoice' (padrão: elevenlabs)
 - `ELEVEN_API_KEY` - Chave da API ElevenLabs para TTS
 - `WHISPER_PROVIDER` - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
+- `VOICE_END_SILENCE_SEC` - Silêncio em segundos que encerra uma fala capturada no Discord (padrão: `0.7`)
 
 **Variáveis de Memória (ChromaDB):**
 - `MEMORY_ENABLED` - Habilita memória de longo prazo (padrão: false)
