@@ -104,13 +104,17 @@ class TestMatching:
     @pytest.mark.parametrize("heard", [
         "Tangerina", "TANGERINA", "Tângerina", "Tangerína", "Ta\u0302ngerina", "Tanjerina",
         "Tangirina", "Tangerena", "Tangerinna", "Dangerina", "Tangerine",
-        "Etangirina", "Tangelina",
+        "Etangirina",
     ])
     def test_close_variants_match_anywhere(self, heard):
         assert command_after_wake_word(f"{heard}, toca música") == "toca música"
         assert command_after_wake_word(f"eu falei com {heard} pausa") == "pausa"
 
-    @pytest.mark.parametrize("heard", ["Angelina", "Angélina", "Angerina", "Tantirina", "Tem cheirina"])
+    @pytest.mark.parametrize("heard", [
+        "Angelina", "Angélina", "Angerina", "Tantirina", "Tem cheirina",
+        "da Angelina", "tá Angelina", "da Anjelina", "da ange lina", "de Angerina",
+        "Daangelina", "Tangelina", "ange lina",
+    ])
     def test_loose_variants_match_only_near_start(self, heard):
         assert command_after_wake_word(f"{heard}, pula") == "pula"
         assert command_after_wake_word(f"Oi, {heard}! pula") == "pula"
@@ -174,3 +178,11 @@ class TestRouting:
         member = MagicMock(id=7)
         await sink._route_speech(member, "vi a Angelina ontem")
         sink._handle_voice_command.assert_awaited_once_with(member, "vi a Angelina ontem")
+
+    @pytest.mark.parametrize("text", ["toca a música da Angelina", "toca a música da Daangelina"])
+    async def test_prefixed_alias_mid_utterance_keeps_command(self, text):
+        sink = _sink()
+        member = MagicMock(id=7)
+        await sink._route_speech(member, text)
+        sink._handle_voice_command.assert_awaited_once_with(member, text)
+        sink._activate_listening_mode.assert_not_awaited()
