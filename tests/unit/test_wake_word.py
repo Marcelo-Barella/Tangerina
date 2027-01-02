@@ -112,7 +112,7 @@ class TestMatching:
 
     @pytest.mark.parametrize("heard", [
         "Angelina", "Angélina", "Angerina", "Tantirina", "Tem cheirina",
-        "da Angelina", "tá Angelina", "da Anjelina", "da Angelino", "da ange lina",
+        "da Angelina", "tá Angelina", "da Anjelina", "da ange lina", "de Angerina",
         "Daangelina", "Tangelina", "ange lina",
     ])
     def test_loose_variants_match_only_near_start(self, heard):

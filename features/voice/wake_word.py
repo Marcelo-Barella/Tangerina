@@ -42,7 +42,7 @@ def _phonetic_key(word: str) -> str:
     return word
 
 
-_PREFIXED_ALIAS_KEYS = frozenset("t" + _phonetic_key(alias) for alias in LOOSE_ALIASES) - {WAKE_WORD_KEY}
+_LOOSE_ALIAS_KEYS = tuple({_phonetic_key(alias) for alias in LOOSE_ALIASES})
 
 
 def _edit_distance(left: str, right: str) -> int:
@@ -68,10 +68,9 @@ def _match_distance(word: str, near_start: bool) -> Optional[int]:
     if not MIN_KEY_LENGTH <= len(key) <= MAX_KEY_LENGTH:
         return None
     distance = _edit_distance(key, WAKE_WORD_KEY)
-    if key in _PREFIXED_ALIAS_KEYS:
-        return distance if near_start else None
     if distance <= STRICT_MAX_DISTANCE and key.startswith("t"):
-        return distance
+        prefixed_alias = key != WAKE_WORD_KEY and key.endswith(_LOOSE_ALIAS_KEYS)
+        return None if prefixed_alias and not near_start else distance
     if near_start and distance <= LOOSE_MAX_DISTANCE and _LOOSE_SHAPE_RE.fullmatch(word):
         return distance
     return None
