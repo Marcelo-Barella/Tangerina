@@ -1,3 +1,4 @@
+import struct
 from typing import Optional
 
 from chatbot.xai_config import post_xai, xai_setting
@@ -6,6 +7,24 @@ from features.tts.http_tts import ensure_output_path
 DEFAULT_XAI_TTS_VOICE = "eve"
 XAI_TTS_LANGUAGE = "pt-BR"
 XAI_TTS_TIMEOUT = 30.0
+
+
+def normalize_wav_header(audio: bytes) -> bytes:
+    if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+        return audio
+    offset = 12
+    while offset + 8 <= len(audio):
+        chunk_id, declared = struct.unpack_from("<4sI", audio, offset)
+        available = len(audio) - offset - 8
+        if chunk_id == b"data":
+            if 0 < declared <= available:
+                return audio
+            fixed = bytearray(audio)
+            struct.pack_into("<I", fixed, 4, len(audio) - 8)
+            struct.pack_into("<I", fixed, offset + 4, available)
+            return bytes(fixed)
+        offset += 8 + declared + (declared & 1)
+    return audio
 
 
 class XAITTSClient:
@@ -31,5 +50,5 @@ class XAITTSClient:
             raise RuntimeError("Received empty audio from xAI TTS API")
         path = ensure_output_path(output_path)
         with open(path, "wb") as handle:
-            handle.write(response.content)
+            handle.write(normalize_wav_header(response.content))
         return path

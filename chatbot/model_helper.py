@@ -432,6 +432,23 @@ class BaseChatbot(ABC):
         tool_calls_executed.append({"tool": "EnterChannel", "parameters": params, "result": result})
         logger.info(f"Auto EnterChannel after join request: {json.dumps(result, ensure_ascii=False)}")
 
+    def _completed_enter_channel(
+        self, tool_name: str, parameters: Dict[str, Any], tool_calls_executed: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        if tool_name != "EnterChannel" or not isinstance(parameters, dict):
+            return None
+        for call in reversed(tool_calls_executed):
+            if call.get("tool") in ("GET_Canais", "GET_UserVoiceChannel", "GET_MusicQueue", "SEND_Mensagem", "WebSearch"):
+                continue
+            result = call.get("result") or {}
+            if call.get("tool") != "EnterChannel" or not result.get("success"):
+                return None
+            if str(result.get("channel_id")) == str(parameters.get("channel_id")):
+                logger.info(f"Reusing EnterChannel result for channel {result.get('channel_id')}")
+                return result
+            return None
+        return None
+
     def _build_tool_message(self, tool_name: str, tool_result: Dict[str, Any],
                             tool_call_id: Optional[str] = None) -> Dict[str, Any]:
         message = {
@@ -710,7 +727,9 @@ class BaseChatbot(ABC):
             return None
         
         tool_name, tool_params = parsed_tool
-        tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
+        tool_result = self._completed_enter_channel(tool_name, tool_params, tool_calls_executed)
+        if tool_result is None:
+            tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
         tool_calls_executed.append({"tool": tool_name, "parameters": tool_params, "result": tool_result})
         
         send_mensagem_executed = tool_name == "SEND_Mensagem" and tool_result.get("success")
@@ -768,7 +787,9 @@ class BaseChatbot(ABC):
                             continue
                         
                         tool_name, tool_params = parsed
-                        tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
+                        tool_result = self._completed_enter_channel(tool_name, tool_params, tool_calls_executed)
+                        if tool_result is None:
+                            tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
                         tool_calls_executed.append({"tool": tool_name, "parameters": tool_params, "result": tool_result})
                         
                         if tool_name == "SEND_Mensagem" and tool_result.get("success"):

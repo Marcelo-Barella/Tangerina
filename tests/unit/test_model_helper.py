@@ -828,3 +828,43 @@ class TestGenerateResponseApiFailure:
         assert text == "Pronto, entrei no Geral!"
         assert api_failure_chatbot._api_call == 2
         assert any(tc["tool"] == "EnterChannel" and tc["result"]["success"] for tc in tool_calls)
+
+    @pytest.mark.asyncio
+    async def test_model_enter_after_auto_enter_reuses_result(self, api_failure_chatbot):
+        api_failure_chatbot._make_api_request = AsyncMock(side_effect=[
+            _make_tool_calls_api_response("GET_UserVoiceChannel", {"guild_id": 123, "user_id": 789}),
+            _make_tool_calls_api_response("EnterChannel", {"guild_id": 123, "channel_id": 456}, "tc2"),
+            RuntimeError("API 400"),
+        ])
+        lookup = AsyncMock(return_value={
+            "success": True, "in_voice_channel": True, "guild_id": 123, "channel_id": 456,
+        })
+        text, tool_calls = await api_failure_chatbot.generate_response_with_tools(
+            "Tangerina entra na chamada",
+            guild_id=123,
+            user_id=789,
+            app_functions={"get_user_voice_channel": lookup},
+        )
+        api_failure_chatbot.music_bot.join_voice_channel.assert_awaited_once_with(123, 456)
+        assert [tc["tool"] for tc in tool_calls].count("EnterChannel") == 2
+        assert text == "Pronto, entrei no Geral!"
+
+    def test_completed_enter_channel_ignores_other_channel_and_leave(self, api_failure_chatbot):
+        entered = {"tool": "EnterChannel", "result": {"success": True, "channel_id": 456}}
+        left = {"tool": "LeaveChannel", "result": {"success": True}}
+        reuse = api_failure_chatbot._completed_enter_channel
+        assert reuse("EnterChannel", {"channel_id": 999}, [entered]) is None
+        assert reuse("EnterChannel", {"channel_id": 456}, [entered, left]) is None
+        assert reuse("EnterChannel", {"channel_id": 456}, []) is None
+        moved = {"tool": "MusicPlay", "result": {"success": True}}
+        lookup = {"tool": "GET_UserVoiceChannel", "result": {"success": True}}
+        assert reuse("EnterChannel", {"channel_id": 456}, [entered, moved]) is None
+        assert reuse("EnterChannel", {"channel_id": 456}, [entered, lookup]) == entered["result"]
+
+    @pytest.mark.asyncio
+    async def test_text_enter_after_auto_enter_reuses_result(self, api_failure_chatbot):
+        executed = [{"tool": "EnterChannel", "result": {"success": True, "channel_id": 456}}]
+        api_failure_chatbot._parse_tool_call_from_text = lambda content: ("EnterChannel", {"channel_id": 456})
+        await api_failure_chatbot._handle_tool_call_from_text("enter", {}, 123, None, 789, executed, [])
+        api_failure_chatbot.music_bot.join_voice_channel.assert_not_awaited()
+        assert executed[-1]["result"] == executed[0]["result"]

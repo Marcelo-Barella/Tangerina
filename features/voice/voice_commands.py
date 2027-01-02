@@ -28,6 +28,7 @@ AUDIO_BUFFER_MAXLEN = 150
 AUDIO_SAMPLE_RATE = 48000
 AUDIO_SAMPLE_WIDTH = 2
 AUDIO_CHANNELS = 1
+CAPTURE_CHANNELS = 2
 LISTENING_VOLUME = 20
 CONNECTION_HEALTH_CHECK_INTERVAL = 5.0
 CONNECTION_TIMEOUT = 10.0
@@ -79,6 +80,7 @@ from features.voice.whisper_stt import (
     select_whisper_prompt,
 )
 from features.voice.xai_stt import transcribe_xai
+from features.voice.dave import log_receive_stats
 
 try:
     import whisper
@@ -314,6 +316,7 @@ class VoiceCommandSink(BaseSink):
             await asyncio.sleep(VOICE_STT_WARMUP_SEC)
 
     async def process_speech(self, member: discord.Member) -> None:
+        log_receive_stats(self._voice_client, self.guild_id)
         if not self._stt_accepting:
             return
         if time.monotonic() < self._post_join_ignore_until:
@@ -339,7 +342,7 @@ class VoiceCommandSink(BaseSink):
                 audio_data,
                 sample_rate=AUDIO_SAMPLE_RATE,
                 sample_width=AUDIO_SAMPLE_WIDTH,
-                channels=AUDIO_CHANNELS,
+                channels=CAPTURE_CHANNELS,
             )
             log_clip_metrics(metrics, guild_id=self.guild_id)
             whisper_prompt = select_whisper_prompt(
@@ -348,6 +351,15 @@ class VoiceCommandSink(BaseSink):
             )
             async with self._transcribe_lock:
                 text = await self._transcribe_audio(audio_data, whisper_prompt)
+            if not (text or '').strip():
+                logger.info(
+                    "guild=%s Empty transcript from %s: provider=%s duration=%.2fs rms=%s",
+                    self.guild_id,
+                    member.display_name,
+                    self.whisper_provider,
+                    metrics['duration_sec'],
+                    metrics['rms'],
+                )
             text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
             if not text:
                 self._end_chime_played.discard(member.id)
@@ -382,7 +394,7 @@ class VoiceCommandSink(BaseSink):
         combined = b''.join(chunks)
         try:
             import audioop
-            mono_audio = audioop.tomono(combined, 2, 1.0, 1.0)
+            mono_audio = audioop.tomono(combined, 2, 0.5, 0.5)
         except (ImportError, AttributeError):
             stereo_samples = struct.unpack(f'<{len(combined)//2}h', combined)
             mono_samples = [(stereo_samples[i] + stereo_samples[i + 1]) // 2
