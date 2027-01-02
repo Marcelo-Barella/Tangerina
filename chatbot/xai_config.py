@@ -65,3 +65,9 @@ def post_xai_json(path: str, api_key: str, timeout: float, **payload: Any) -> di
     if not isinstance(body, dict):
         raise RuntimeError(f"xAI /{path} returned an unexpected response")
     return body
+
+
+def xai_fallback_reason(env_name: str) -> Optional[str]:
+    if is_xai_provider(os.getenv(env_name)) and not xai_api_key_from_env():
+        return "missing_key"
+    return None

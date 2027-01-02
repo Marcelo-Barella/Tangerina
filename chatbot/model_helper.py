@@ -7,6 +7,7 @@ from pathlib import Path
 
 from chatbot.tool_response import derive_action_reply, resolve_tool_response
 from chatbot.voice_join import is_join_voice_request, text_claims_voice_join
+from features.voice_perf import record_error
 
 logger = logging.getLogger(__name__)
 
@@ -916,12 +917,14 @@ class BaseChatbot(ABC):
                 
             except Exception as e:
                 logger.error(f"API request failed: {e}")
+                record_error(e)
                 action_reply = derive_action_reply(tool_calls_executed)
                 if action_reply:
                     return action_reply, tool_calls_executed
                 return "Deu ruim aqui do meu lado. Tenta de novo em instantes.", tool_calls_executed
         
         logger.warning(f"Exceeded maximum iterations ({max_iterations}) without completion")
+        record_error("no_completion")
         if tool_calls_executed:
             action_reply = derive_action_reply(tool_calls_executed)
             if action_reply:
@@ -938,9 +941,12 @@ class BaseChatbot(ABC):
         try:
             response = await self._make_api_request(messages, max_tokens=600)
             content = self._extract_content(response)
+            if not content:
+                record_error("empty_response")
             return content if content else "Tive um problema pra responder agora. Tenta de novo?"
         except Exception as e:
             logger.error(f"API request failed: {e}")
+            record_error(e)
             return "Deu ruim aqui do meu lado. Tenta de novo em instantes."
 
     def _extract_content(self, response) -> str:

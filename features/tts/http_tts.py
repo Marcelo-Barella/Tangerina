@@ -2,6 +2,8 @@ import os
 import tempfile
 from typing import Optional
 
+from features.voice_perf import utterance_headers
+
 try:
     import requests
 except ImportError:
@@ -28,6 +30,7 @@ class HttpTTSClient:
             response = requests.post(
                 f"{self.api_url}/tts",
                 json={"text": text},
+                headers=utterance_headers(),
                 timeout=self.timeout,
                 stream=True,
             )

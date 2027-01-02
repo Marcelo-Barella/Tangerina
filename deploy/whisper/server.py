@@ -10,6 +10,7 @@ from flask import Flask, jsonify, request
 from features.voice.openai_whisper_api import (
     DEFAULT_WHISPER_LANGUAGE,
     TRANSCRIPTION_TIMEOUT,
+    WHISPER_API_MODEL,
     build_openai_whisper_client,
     transcribe_openai_whisper,
 )
@@ -19,6 +20,7 @@ from features.voice.whisper_stt import (
     select_whisper_prompt,
     wav_duration_seconds,
 )
+from features.voice_perf import UTTERANCE_ID_HEADER, utterance_scope, voice_stage
 
 try:
     import whisper
@@ -77,6 +79,18 @@ def _transcribe_local(tmp_path: str, language: str | None, prompt: str) -> str:
     return result.get("text", "").strip()
 
 
+def _inference_stage(duration_sec: float):
+    use_api = _use_openai_api()
+    return voice_stage(
+        "stt",
+        "openai-api" if use_api else "local",
+        WHISPER_API_MODEL if use_api else WHISPER_MODEL_NAME,
+        audio_in_ms=round(duration_sec * 1000),
+        fallback_reason=None if use_api else "missing_key",
+        component="whisper-sidecar",
+    )
+
+
 @app.route("/health", methods=["GET"])
 def health():
     if _use_openai_api():
@@ -128,7 +142,7 @@ def transcribe():
             )
         except Exception as metric_error:
             logger.debug("Could not log sidecar clip metrics: %s", metric_error)
-        with _transcribe_lock:
+        with _transcribe_lock, utterance_scope(request.headers.get(UTTERANCE_ID_HEADER)), _inference_stage(duration_sec) as perf:
             if _use_openai_api():
                 with open(tmp_path, "rb") as audio_file:
                     text_response = transcribe_openai_whisper(
@@ -139,6 +153,7 @@ def transcribe():
                     )
             else:
                 text_response = _transcribe_local(tmp_path, language_param, prompt)
+            perf.set_text(text_response)
         text_response = filter_transcript(text_response, full_prompt) or ""
         logger.info(f"Transcribe response: {text_response}")
         return jsonify({"text": text_response}), 200

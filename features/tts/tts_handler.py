@@ -7,7 +7,14 @@ from functools import partial
 from typing import Optional, Dict, Any
 import discord
 
+from chatbot.xai_config import xai_fallback_reason
 from features.tts.http_tts import cleanup_tts_file
+from features.voice_perf import (
+    VoiceStage,
+    tts_model,
+    voice_stage,
+    wav_duration_ms,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +203,21 @@ async def _play_tts_with_mixing(
         raise
 
 
+async def _timed_tts(provider: str, model: Optional[str], text: str, generate):
+    fallback_reason = xai_fallback_reason('TTS_PROVIDER') if provider == 'piper' else None
+    with voice_stage('tts', provider, model, text=text, fallback_reason=fallback_reason) as perf:
+        audio = await generate
+        perf.audio_out_ms = wav_duration_ms(audio)
+    playback = VoiceStage('playback', 'discord', audio_in_ms=perf.audio_out_ms, text=text)
+    playback.utterance_id = perf.utterance_id
+    return audio, playback
+
+
+def _log_unconfigured_tts(provider: str, model: Optional[str], text: str, error: str) -> None:
+    fallback_reason = xai_fallback_reason('TTS_PROVIDER') if provider == 'piper' else None
+    VoiceStage('tts', provider, model, text=text, fallback_reason=fallback_reason).finish(error)
+
+
 async def speak_tts_unified(
     guild_id: int,
     channel_id: int,
@@ -220,25 +242,32 @@ async def speak_tts_unified(
         cleanup_delay = http_provider['cleanup_delay']
         mixed_volume = http_provider['mixed_volume']
         if tts_provider not in tts_providers or not tts_providers[tts_provider]:
+            _log_unconfigured_tts(tts_provider, tts_model(tts_provider, None), text, 'not_configured')
             return {'success': False, 'error': f'{provider_label} TTS not configured'}
 
         tts_client = tts_providers[tts_provider]
-        audio_file = await asyncio.to_thread(tts_client.generate_speech, text)
+        audio_file, playback = await _timed_tts(
+            tts_provider,
+            tts_model(tts_provider, tts_client),
+            text,
+            asyncio.to_thread(tts_client.generate_speech, text),
+        )
         use_ffmpeg_direct = True
     else:
         if tts_generate is None or not ELEVEN_API_KEY:
+            _log_unconfigured_tts('elevenlabs', ELEVEN_MODEL, text, 'missing_dependency' if ELEVEN_API_KEY else 'missing_key')
             return {'success': False, 'error': 'TTS unavailable: missing dependency or ELEVEN_API_KEY'}
         
         if set_eleven_api_key:
             set_eleven_api_key(ELEVEN_API_KEY)
         
-        audio_bytes = await asyncio.to_thread(
+        audio_bytes, playback = await _timed_tts('elevenlabs', ELEVEN_MODEL, text, asyncio.to_thread(
             tts_generate,
             text=text,
             voice=ELEVEN_VOICE_ID,
             model=ELEVEN_MODEL,
             output_format=ELEVEN_OUTPUT_FORMAT,
-        )
+        ))
         
         with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp_fp:
             tmp_fp.write(audio_bytes)
@@ -248,14 +277,24 @@ async def speak_tts_unified(
         mixed_volume = ELEVEN_MIXED_VOLUME
         use_ffmpeg_direct = False
 
-    resolved_channel_id, error = await _resolve_voice_channel(guild_id, channel_id)
+    try:
+        resolved_channel_id, error = await _resolve_voice_channel(guild_id, channel_id)
+    except Exception as e:
+        playback.finish(e)
+        raise
     if error:
+        playback.finish('channel_unavailable')
         if http_provider:
             cleanup_tts_file(audio_file)
         return {'success': False, 'error': error}
     
-    voice_client = await music_bot.join_voice_channel(guild_id, resolved_channel_id)
+    try:
+        voice_client = await music_bot.join_voice_channel(guild_id, resolved_channel_id)
+    except Exception as e:
+        playback.finish(e)
+        raise
     if not voice_client:
+        playback.finish('join_failed')
         if http_provider:
             cleanup_tts_file(audio_file)
         return {'success': False, 'error': 'Failed to join voice channel'}
@@ -300,10 +339,12 @@ async def speak_tts_unified(
                     mixed_volume,
                     after_play
                 )
+                playback.finish()
                 return {'success': True, 'message': f'Speaking with {provider_label} and music...'}
             except Exception as e:
                 logger.warning(f"Failed to create mixed audio source, falling back to pause/resume: {e}")
                 mixing_music_stopped = True
+                playback.mark_fallback('mixing_failed')
 
         if was_playing and not mixing_music_stopped:
             voice_client.pause()
@@ -317,9 +358,11 @@ async def speak_tts_unified(
             player,
             after=partial(after_play, resume_music=mixing_music_stopped),
         )
+        playback.finish()
         return {'success': True, 'message': f'Speaking with {provider_label}...'}
     except Exception as e:
         logger.error(f"Error playing TTS: {e}")
+        playback.finish(e)
         if was_playing:
             _restore_music_volume(guild_id, original_volume, music_bot)
         if was_playing and mixing_music_stopped and current_song:

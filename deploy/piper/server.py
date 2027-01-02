@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Tuple
+import time
+import uuid
+import wave
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 from flask import Flask, Response, after_this_request, jsonify, request, send_file
 
@@ -13,6 +19,36 @@ app = Flask(__name__)
 
 PIPER_BIN = os.getenv("PIPER_BIN", "/usr/local/bin/piper")
 PIPER_MODEL_PATH = os.getenv("PIPER_MODEL_PATH", "/app/models/pt_BR-faber-medium.onnx")
+
+perf_logger = logging.getLogger("voice_perf")
+perf_logger.setLevel(logging.INFO)
+
+
+def _wav_duration_ms(path: str) -> str:
+    try:
+        with wave.open(path, "rb") as wav_file:
+            return str(round(wav_file.getnframes() * 1000 / wav_file.getframerate()))
+    except Exception:
+        return "none"
+
+
+def _log_perf(text: str, started_at: float, audio_path: Optional[str] = None, error: Optional[str] = None) -> None:
+    utterance_id = request.headers.get("X-Utterance-Id", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", utterance_id):
+        utterance_id = uuid.uuid4().hex[:12]
+    model = re.sub(r"[^A-Za-z0-9._:/,+-]", "_", Path(PIPER_MODEL_PATH).stem)[:64]
+    latency_ms = round((time.perf_counter() - started_at) * 1000)
+    audio_out_ms = _wav_duration_ms(audio_path) if audio_path else "none"
+    line = (
+        f"[voice-perf] utterance_id={utterance_id} stage=tts component=piper-sidecar provider=piper "
+        f"model={model} audio_in_ms=none audio_out_ms={audio_out_ms} latency_ms={latency_ms} "
+        f"text_len={len(text)} fallback=false fallback_reason=none error={error or 'none'} "
+        f"ok={'false' if error else 'true'}"
+    )
+    if perf_logger.hasHandlers():
+        perf_logger.info(line)
+    else:
+        print(line, file=sys.stderr, flush=True)
 
 
 @app.route("/health", methods=["GET"])
@@ -38,11 +74,13 @@ def tts() -> Tuple[Response, int] | Response:
     
     if not os.path.exists(PIPER_MODEL_PATH):
         error_msg = f"Model file not found at {PIPER_MODEL_PATH}. Please ensure the model file is downloaded to the Docker volume."
+        _log_perf(text, time.perf_counter(), error="model_not_found")
         return jsonify({"error": error_msg}), 500
     
     with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp_file:
         output_path = tmp_file.name
     
+    started_at = time.perf_counter()
     try:
         cmd = [
             PIPER_BIN,
@@ -64,11 +102,13 @@ def tts() -> Tuple[Response, int] | Response:
         
         if process.returncode != 0:
             error_msg = (process.stderr or "").strip() or "piper failed"
+            _log_perf(text, started_at, error=f"exit_{process.returncode}")
             unlink_temp(output_path)
             return jsonify({"error": error_msg}), 500
 
         if not os.path.exists(output_path):
             unlink_temp(output_path)
+            _log_perf(text, started_at, error="no_audio")
             return jsonify({"error": "Audio file not generated"}), 500
 
         @after_this_request
@@ -76,16 +116,20 @@ def tts() -> Tuple[Response, int] | Response:
             unlink_temp(output_path)
             return response
         
-        return send_file(
+        response = send_file(
             output_path,
             mimetype="audio/wav",
             as_attachment=True,
             download_name="output.wav"
         )
+        _log_perf(text, started_at, audio_path=output_path)
+        return response
     except subprocess.TimeoutExpired:
+        _log_perf(text, started_at, error="timeout")
         unlink_temp(output_path)
         return jsonify({"error": "TTS generation timed out"}), 504
     except Exception as exc:
+        _log_perf(text, started_at, error=type(exc).__name__)
         unlink_temp(output_path)
         return jsonify({"error": str(exc)}), 500
 
