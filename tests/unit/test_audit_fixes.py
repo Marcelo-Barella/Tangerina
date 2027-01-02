@@ -1,6 +1,8 @@
 import subprocess
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from io import BytesIO
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ import pytest
 import requests
 
 from chatbot.model_helper import DEFAULT_PERSONA_FALLBACK, load_tangerina_persona, normalize_context
+from chatbot.web_search_service import TavilyWebSearchService
 from chatbot.xai_integration import XAIChatbot
 from features.discord.chatbot_reply import should_respond_with_chatbot
 from features.music.music_bot import stop_playback
@@ -62,6 +65,26 @@ async def test_web_search_runs_off_the_event_loop():
     chatbot = XAIChatbot("test-key", web_search_service=SimpleNamespace(search=search))
     assert (await chatbot._call_tool("WebSearch", {"query": "clima"}, {}))["success"]
     assert threads and threads[0] != threading.get_ident()
+
+
+def test_concurrent_web_searches_do_not_overlap():
+    active = []
+    peak = []
+
+    def search(query, max_results):
+        active.append(query)
+        peak.append(len(active))
+        time.sleep(0.02)
+        active.remove(query)
+        return {"results": []}
+
+    with patch("chatbot.web_search_service.TavilyClient") as client:
+        client.return_value.search.side_effect = search
+        service = TavilyWebSearchService("test-key")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(service.search, ["a", "b", "c", "d"]))
+    assert all(result["success"] for result in results)
+    assert peak == [1, 1, 1, 1]
 
 
 def _upload_name(audio):
