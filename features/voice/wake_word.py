@@ -42,6 +42,9 @@ def _phonetic_key(word: str) -> str:
     return word
 
 
+_LOOSE_ALIAS_KEYS = tuple({_phonetic_key(alias) for alias in LOOSE_ALIASES})
+
+
 def _edit_distance(left: str, right: str) -> int:
     previous = list(range(len(right) + 1))
     for row, left_char in enumerate(left, 1):
@@ -66,7 +69,8 @@ def _match_distance(word: str, near_start: bool) -> Optional[int]:
         return None
     distance = _edit_distance(key, WAKE_WORD_KEY)
     if distance <= STRICT_MAX_DISTANCE and key.startswith("t"):
-        return distance
+        prefixed_alias = key != WAKE_WORD_KEY and key.endswith(_LOOSE_ALIAS_KEYS)
+        return None if prefixed_alias and not near_start else distance
     if near_start and distance <= LOOSE_MAX_DISTANCE and _LOOSE_SHAPE_RE.fullmatch(word):
         return distance
     return None
