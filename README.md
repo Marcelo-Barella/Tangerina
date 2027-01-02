@@ -2,12 +2,88 @@
 
 [![Tests](https://github.com/Marcelo-Barella/Tangerina/actions/workflows/test.yml/badge.svg)](https://github.com/Marcelo-Barella/Tangerina/actions/workflows/test.yml)
 
-Sistema de bot do Discord inteligente com suporte a múltiplos provedores de IA (ZhipuAI GLM, OpenAI GPT, Google Gemini), com capacidades de chamada de funções para controle de música, voz e interações Discord.
+Sistema de bot do Discord inteligente com suporte a múltiplos provedores de IA (xAI Grok, ZhipuAI GLM, OpenAI GPT, Google Gemini), com capacidades de chamada de funções para controle de música, voz e interações Discord. O bot conversa em português brasileiro por texto e por voz.
+
+## Sumário
+
+- [Arquitetura](#arquitetura)
+- [Requisitos e instalação](#requisitos)
+- [Configuração](#configuração)
+- [Provedores](#provedores)
+- [Variáveis de Ambiente](#variáveis-de-ambiente)
+- [Uso](#uso)
+- [Comandos de Voz](#comandos-de-voz)
+- [Deploy com Docker](#deploy-com-docker)
+- [Testes](#testes)
+- [Regra de Engenharia](#regra-de-engenharia)
+- [Solução de Problemas](#solução-de-problemas)
+- [API REST Endpoints](#api-rest-endpoints)
+
+## Arquitetura
+
+O bot roda em um único processo Python (`app.py`). O cliente do Discord usa o loop asyncio principal e a API REST (Flask) roda em uma thread separada na porta 5000. Chat, transcrição (STT) e síntese de voz (TTS) têm provedores independentes, que podem ser APIs na nuvem ou serviços locais (sidecars) em Docker.
+
+```mermaid
+flowchart LR
+    Discord[Discord] <--> Bot[tangerina-bot]
+    Bot --> Chat[Chat: xAI, Zhipu, OpenAI, Gemini]
+    Bot --> STT[STT: xAI, OpenAI, Zhipu]
+    Bot --> Whisper[whisper-asr :5002]
+    Bot --> TTS[TTS: xAI, ElevenLabs]
+    Bot --> Piper[piper-tts :5001]
+    Bot --> Omni[omnivoice-tts :5003]
+    Bot --> Mem[(ChromaDB)]
+```
+
+**Fluxo de texto:** quando uma mensagem contém "tangerina", menciona o bot ou o cargo dele, ou chega por DM, o chatbot escolhido processa o pedido, executa ferramentas (música, canais de voz, TTS, busca na web) e responde no mesmo canal.
+
+**Fluxo de voz:**
+
+1. O áudio do Discord é descriptografado (DAVE), decodificado e acumulado por usuário.
+2. Quando o usuário para de falar, o trecho é convertido em WAV mono e transcrito pelo provedor de STT.
+3. A palavra de ativação "tangerina" é procurada na transcrição, com tolerância a erros de grafia.
+4. Comandos de música são executados diretamente. No modo de escuta, a pergunta vai para o chatbot.
+5. A resposta é enviada por texto e falada no canal pelo provedor de TTS.
+
+### Estrutura do Projeto
+
+```
+Tangerina/
+├── app.py                  # Inicialização, escolha de provedores e eventos do Discord
+├── flask_routes.py         # API REST
+├── chatbot/                # Provedores de IA, ferramentas, memória e busca na web
+│   ├── model_helper.py     # Base comum dos chatbots e chamada de ferramentas
+│   ├── xai_integration.py
+│   ├── xai_config.py       # Configuração e cliente HTTP da xAI
+│   ├── zhipu_integration.py
+│   ├── openai_integration.py
+│   ├── gemini_integration.py
+│   └── memory_manager.py   # Memória de longo prazo (ChromaDB)
+├── features/
+│   ├── discord/            # Gatilhos e envio de respostas
+│   ├── music/              # Conexão de voz e música (YouTube, Spotify)
+│   ├── tts/                # Síntese de voz e reprodução
+│   ├── voice/              # Captura, DAVE, transcrição, palavra de ativação e avisos sonoros
+│   └── voice_perf.py       # Logs de desempenho de voz
+├── deploy/                 # Dockerfiles, arquivos compose e sidecars
+│   ├── docker-compose.yaml
+│   ├── Dockerfile
+│   ├── piper/
+│   ├── whisper/
+│   ├── omnivoice/
+│   └── chromadb-viz/
+├── docs/                   # Documentação complementar
+├── scripts/                # Teste de fumaça de voz
+├── tests/                  # Testes automatizados
+├── AGENTS.md               # Guia para agentes de código
+└── test.sh                 # Execução dos testes em Docker
+```
 
 ## Requisitos
 
-- Python 3.8+
-- pip
+- Python 3.10 a 3.12 (a imagem Docker usa 3.11)
+- FFmpeg no `PATH`, para reprodução de áudio
+- Docker e Docker Compose, para deploy e para `./test.sh`
 - Conta Discord com permissões para criar bots
 - Token de bot do Discord
 
@@ -28,7 +104,6 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-
 ## Configuração do Bot Discord
 
 1. Acesse https://discord.com/developers/applications
@@ -43,37 +118,256 @@ pip install -r requirements.txt
 
    - Vá para a seção "OAuth2" > "URL Generator"
    - Selecione escopo: `bot`
-   - Selecione permissões: `View Channels`, `Read Message History`
+   - Selecione permissões: `View Channels`, `Send Messages`, `Read Message History`, `Connect` e `Speak`
    - Use a URL gerada para convidar o bot
 
 ## Configuração
 
-1. Crie um arquivo `.env` na raiz do projeto e configure as seguintes variáveis:
+Copie o arquivo de exemplo para `.env` na raiz do projeto:
 
-**Variáveis Obrigatórias:**
-- `DISCORD_BOT_TOKEN`: Token do bot do Discord (obrigatório)
+```bash
+cp .env.example .env
+```
 
-**Variáveis de Configuração do Chatbot:**
-- `MODEL_PROVIDER`: Provedor de IA a ser usado - 'zhipu' (padrão), 'openai' ou 'gemini'
-- `ZHIPU_API_KEY`: Chave da API ZhipuAI GLM (obrigatório se MODEL_PROVIDER=zhipu)
-- `OPENAI_API_KEY`: Chave da API OpenAI (obrigatório se MODEL_PROVIDER=openai, também usado para Whisper se WHISPER_PROVIDER=openai)
-- `GEMINI_API_KEY`: Chave da API Google Gemini (obrigatório se MODEL_PROVIDER=gemini)
+Defina `DISCORD_BOT_TOKEN`, escolha os provedores e preencha as chaves correspondentes. Apague os valores de exemplo das chaves que não for usar: fora do fallback da xAI, um valor como `your_openai_api_key_here` é tratado como chave real.
 
-**Variáveis Opcionais:**
-- `LOG_LEVEL`: Nível de log (opcional, padrão: INFO)
+Exemplo com xAI em todas as etapas:
 
-**Variáveis de Memória (ChromaDB):**
-- `MEMORY_ENABLED`: Habilita memória de longo prazo (opcional, padrão: false)
-- `CHROMADB_PATH`: Caminho para armazenar dados do ChromaDB (opcional, padrão: ./data/chromadb)
-- `CHROMADB_COLLECTION_NAME`: Nome da coleção ChromaDB (opcional, padrão: tangerina_memory)
-- `EMBEDDING_PROVIDER`: Provedor de embeddings - 'sentence_transformers' (padrão) ou 'openai'
-- `OPENAI_EMBEDDING_MODEL`: Modelo de embedding OpenAI (opcional, padrão: text-embedding-3-small)
-- `SENTENCE_TRANSFORMER_MODEL`: Modelo SentenceTransformer (opcional, padrão: all-MiniLM-L6-v2)
-- `MAX_RETRIEVAL_RESULTS`: Número máximo de memórias a recuperar (opcional, padrão: 10)
-- `MEMORY_SIMILARITY_THRESHOLD`: Limiar de similaridade para recuperação (opcional, padrão: 0.7)
-- `MEMORY_RETENTION_DAYS`: Dias de retenção de memórias (opcional, padrão: 30)
+```env
+DISCORD_BOT_TOKEN=seu_token_aqui
+XAI_API_KEY=sua_api_key_aqui
+MODEL_PROVIDER=xai
+WHISPER_PROVIDER=xai
+TTS_PROVIDER=xai
+```
 
-## Configuração do Spotify (Opcional)
+A lista completa está em [Variáveis de Ambiente](#variáveis-de-ambiente).
+
+## Provedores
+
+Cada etapa é escolhida de forma independente:
+
+| Etapa | Variável | Opções | Padrão |
+|-------|----------|--------|--------|
+| Chat | `MODEL_PROVIDER` | `xai`, `zhipu`, `openai`, `gemini` | `zhipu` |
+| Transcrição (STT) | `WHISPER_PROVIDER` | `xai`, `openai-api`, `openai`, `sidecar`, `zhipu` | `openai-api` se `OPENAI_API_KEY` estiver definida, senão `sidecar` |
+| Síntese de voz (TTS) | `TTS_PROVIDER` | `xai`, `piper`, `elevenlabs`, `omnivoice` | `elevenlabs` |
+| Embeddings | `EMBEDDING_PROVIDER` | `sentence_transformers`, `openai` | `sentence_transformers` |
+
+As respostas faladas no modo de escuta e o aviso ao entrar no canal só funcionam com `TTS_PROVIDER=xai` ou `piper`.
+
+### xAI (Grok)
+
+Uma única chave atende chat, transcrição e síntese de voz. Os três seletores aceitam `xai` ou o alias `grok`.
+
+1. Acesse https://console.x.ai/ e crie uma API key
+2. Defina `XAI_API_KEY` e use `xai` nas etapas desejadas
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `XAI_API_KEY` | — | Chave da API xAI |
+| `XAI_BASE_URL` | `https://api.x.ai/v1` | URL base da API |
+| `XAI_MODEL` | `grok-4.3` | Modelo de chat |
+| `XAI_STT_MODEL` | `grok-voice-transcribe-2.0` | Modelo de transcrição |
+| `XAI_STT_EXTRA_KEYTERMS` | vazio | Termos extras, separados por vírgula, que a transcrição deve favorecer (ex.: `Legião Urbana,Spotify`). Somam-se a `Tangerina` e aos comandos de voz. Limite de 100 termos no total, com até 50 caracteres cada |
+| `XAI_TTS_VOICE` | `eve` | Voz da síntese, sempre em `pt-BR` |
+
+A transcrição da xAI também usa `WHISPER_LANGUAGE` e `WHISPER_TRANSCRIPTION_TIMEOUT`.
+
+**Fallback sem chave:** se a xAI estiver selecionada e `XAI_API_KEY` estiver ausente, vazia ou com valor de exemplo, o bot registra um aviso na inicialização e usa:
+
+- Transcrição: sidecar Whisper local
+- Síntese de voz: Piper (no Docker, exige `PIPER_API_URL`)
+- Chat: o primeiro provedor com chave na ordem zhipu, gemini, openai. Sem nenhum, o bot responde que falta configurar uma chave de API
+
+Com uma chave configurada, erros da API durante o uso não acionam outro provedor.
+
+### ZhipuAI GLM (padrão para chat)
+
+1. Acesse https://open.bigmodel.cn/ e crie uma conta
+2. Obtenha sua API Key
+3. Configure no arquivo `.env`:
+   ```env
+   MODEL_PROVIDER=zhipu
+   ZHIPU_API_KEY=sua_api_key_aqui
+   ```
+
+**Modelos utilizados:** GLM-4 Plus (padrão), com fallback para GLM-4 Flash, GLM-3 Turbo e GLM-4.
+
+A mesma chave atende a transcrição com `WHISPER_PROVIDER=zhipu` (modelo `glm-asr-2512`). Um valor desconhecido em `WHISPER_PROVIDER` também usa esse provedor.
+
+### OpenAI
+
+1. Acesse https://platform.openai.com/ e crie uma conta
+2. Obtenha sua API Key
+3. Configure no arquivo `.env`:
+   ```env
+   MODEL_PROVIDER=openai
+   OPENAI_API_KEY=sua_api_key_aqui
+   OPENAI_MODEL=gpt-4o-mini
+   ```
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `OPENAI_API_KEY` | — | Chave usada no chat, na transcrição e nos embeddings |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Modelo de chat |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Modelo de embeddings com `EMBEDDING_PROVIDER=openai` |
+
+`WHISPER_PROVIDER=openai-api` transcreve pela API da OpenAI (`whisper-1`). Não há TTS da OpenAI.
+
+### Google Gemini
+
+1. Acesse https://aistudio.google.com/ e crie uma conta
+2. Obtenha sua API Key
+3. Configure no arquivo `.env`:
+   ```env
+   MODEL_PROVIDER=gemini
+   GEMINI_API_KEY=sua_api_key_aqui
+   ```
+
+**Modelos utilizados:** Gemini 2.5 Flash Lite (padrão), com fallback para Gemini 2.0 Flash Exp. O Gemini atende apenas o chat.
+
+### Whisper (transcrição)
+
+Há três formas de usar o Whisper:
+
+- `WHISPER_PROVIDER=sidecar`: serviço HTTP separado (`whisper-asr`). Forma recomendada para transcrição local.
+- `WHISPER_PROVIDER=openai-api`: API da OpenAI (`whisper-1`), chamada direto pelo bot.
+- `WHISPER_PROVIDER=openai`: Whisper `medium` dentro do processo do bot. Exige o pacote `openai-whisper`, que não está em `requirements.txt`.
+
+Para subir o sidecar, depois de iniciar o compose principal (que cria a rede `tangerina-network`):
+
+```bash
+cd deploy/whisper
+docker compose up -d --build
+curl http://localhost:5002/health
+```
+
+O sidecar usa a API da OpenAI quando `OPENAI_API_KEY` está definida, exceto com `WHISPER_PROVIDER=xai` ou `grok`. Nos demais casos usa o Whisper local. O campo `provider` em `/health` mostra qual está ativo.
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `WHISPER_API_URL` | `http://whisper-asr:5002` | URL do sidecar. Fora do Docker, use `http://localhost:5002` |
+| `WHISPER_LANGUAGE` | `pt` | Idioma da transcrição |
+| `WHISPER_TRANSCRIPTION_TIMEOUT` | `30` | Timeout em segundos |
+| `WHISPER_MODEL` | `base` | Modelo local do sidecar |
+| `WHISPER_INITIAL_PROMPT` | prompt embutido | Prompt para trechos a partir de 4 s |
+| `WHISPER_SHORT_INITIAL_PROMPT` | `Transcreva em português brasileiro.` | Prompt para trechos abaixo de 2,5 s |
+| `WHISPER_SHORT_CLIP_MAX_SEC` | `2.5` | Limite do prompt curto |
+| `WHISPER_LONG_CLIP_MIN_SEC` | `4.0` | Início do prompt completo |
+| `WHISPER_PROMPT_OVERLAP_REJECT` | `0.55` | Limiar para descartar transcrições parecidas com o prompt |
+| `WHISPER_MEM_LIMIT` | `3g` | Limite de memória do container |
+| `WHISPER_MEM_RESERVATION` | `2g` | Reserva de memória do container |
+
+`WHISPER_MODEL`, `WHISPER_LANGUAGE`, `WHISPER_MEM_LIMIT` e `WHISPER_MEM_RESERVATION` do sidecar devem ser passados no comando ou com `--env-file`, porque o compose do sidecar sobrescreve o `.env` da raiz:
+
+```bash
+WHISPER_MODEL=small docker compose -f deploy/whisper/docker-compose.yml up -d
+```
+
+Para usar `WHISPER_PROVIDER=openai` no Docker, construa a imagem com o build arg:
+
+```bash
+cd deploy
+docker compose build --build-arg WHISPER_PROVIDER=openai tangerina-bot
+docker compose up -d tangerina-bot
+```
+
+### Piper TTS
+
+TTS local e gratuito, sem chave de API.
+
+#### Sidecar Docker (recomendado)
+
+```env
+TTS_PROVIDER=piper
+PIPER_API_URL=http://piper-tts:5001
+```
+
+```bash
+cd deploy
+docker compose up -d --build piper-tts tangerina-bot
+curl http://localhost:5001/health
+```
+
+A imagem do bot não inclui o Piper, então `PIPER_API_URL` é obrigatório no Docker. O sidecar baixa a voz `pt_BR-faber-medium` na primeira execução.
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `PIPER_API_URL` | — | URL do sidecar. Vazio usa o executável local |
+| `PIPER_MODEL_PATH` | `pt_BR-faber-medium.onnx` | Caminho do modelo de voz |
+| `PIPER_BIN` | detecção automática | Executável do Piper no modo local |
+
+#### Instalação local
+
+1. Instale o Piper:
+   ```bash
+   pip install piper-tts
+   ```
+
+2. Baixe um modelo de voz em português:
+   ```bash
+   mkdir -p ~/.piper/models
+   cd ~/.piper/models
+   wget https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx
+   wget https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json
+   ```
+
+3. Configure `TTS_PROVIDER=piper` no `.env`. Se o executável estiver no ambiente virtual, informe o caminho em `PIPER_BIN`.
+
+### ElevenLabs TTS
+
+```env
+TTS_PROVIDER=elevenlabs
+ELEVEN_API_KEY=sua_api_key_aqui
+```
+
+### OmniVoice TTS
+
+OmniVoice é um TTS local multilíngue (600+ idiomas) com design de voz fixo. Recomendado para GPUs com 6 GB VRAM usando quantização INT8.
+
+#### Sidecar Docker
+
+```bash
+cd deploy
+docker compose up -d omnivoice-tts
+docker compose logs -f omnivoice-tts
+```
+
+Aguarde o health check em `http://localhost:5003/health` (primeira execução baixa o modelo e quantiza para INT8).
+
+#### Variáveis
+
+No `.env` do bot:
+
+```env
+TTS_PROVIDER=omnivoice
+OMNIVOICE_API_URL=http://omnivoice-tts:5003
+OMNIVOICE_TIMEOUT=90
+```
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `OMNIVOICE_API_URL` | — | URL do sidecar HTTP |
+| `OMNIVOICE_TIMEOUT` | `90` | Timeout das requisições TTS |
+| `OMNIVOICE_INSTRUCT` | `female, portuguese accent` | Voz fixa (voice design), lida pelo sidecar |
+| `OMNIVOICE_PRECISION` | `int8` | `int8` (6 GB VRAM), `int4` ou `fp16` (8 GB+), lida pelo sidecar |
+
+As variáveis do sidecar são passadas no comando do compose, por exemplo `OMNIVOICE_PRECISION=fp16 docker compose up -d omnivoice-tts`.
+
+#### Teste rápido do sidecar
+
+```bash
+curl http://localhost:5003/health
+curl -X POST http://localhost:5003/tts \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Olá, este é um teste."}' \
+  -o test.wav
+```
+
+**Pré-requisitos:** Docker, ~10 GB de disco, GPU NVIDIA opcional (recomendada). Para GPU, instale [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html).
+
+### Spotify (Opcional)
 
 Para habilitar a integração com Spotify:
 
@@ -94,149 +388,45 @@ Para habilitar a integração com Spotify:
 
 **Nota**: A integração do Spotify usa Client Credentials Flow, que não requer redirect URI ou autenticação do usuário. Funciona perfeitamente para bots!
 
-## Configuração do Chatbot (Opcional)
+## Variáveis de Ambiente
 
-O bot suporta múltiplos provedores de IA para o processamento inteligente. Configure o provedor desejado através da variável `MODEL_PROVIDER` no arquivo `.env`.
+As variáveis de cada provedor estão na seção [Provedores](#provedores). As demais:
 
-### Provedor ZhipuAI GLM (Padrão)
-
-Para usar o ZhipuAI GLM como provedor:
-
-1. Acesse https://open.bigmodel.cn/ e crie uma conta
-2. Obtenha sua API Key
-3. Configure no arquivo `.env`:
-   ```
-   MODEL_PROVIDER=zhipu
-   ZHIPU_API_KEY=sua_api_key_aqui
-   ```
-
-**Modelos utilizados:** GLM-4 Plus (padrão), com fallback para GLM-4 Flash, GLM-3 Turbo e GLM-4
-
-### Provedor OpenAI GPT
-
-Para usar o OpenAI GPT como provedor:
-
-1. Acesse https://platform.openai.com/ e crie uma conta
-2. Obtenha sua API Key
-3. Configure no arquivo `.env`:
-   ```
-   MODEL_PROVIDER=openai
-   OPENAI_API_KEY=sua_api_key_aqui
-   OPENAI_MODEL=gpt-4o-mini
-   ```
-
-**Modelos utilizados:** GPT-4o Mini (padrão)
-
-Você pode configurar um modelo diferente usando a variável `OPENAI_MODEL` (ex: `gpt-4o`, etc.).
-
-### Provedor Google Gemini
-
-Para usar o Google Gemini como provedor:
-
-1. Acesse https://aistudio.google.com/ e crie uma conta
-2. Obtenha sua API Key
-3. Configure no arquivo `.env`:
-   ```
-   MODEL_PROVIDER=gemini
-   GEMINI_API_KEY=sua_api_key_aqui
-   ```
-
-**Modelos utilizados:** Gemini 2.5 Flash Lite (padrão), com fallback para Gemini 2.0 Flash Exp
-
-**Nota:** O suporte ao Gemini está funcional, mas pode ter limitações. Para produção, considere usar ZhipuAI ou OpenAI.
-
-### Funcionalidades do Chatbot
-
-Independente do provedor escolhido, o chatbot oferece:
-- Respostas inteligentes em português brasileiro
-- Integração com comandos de música e voz via chamada de funções
-- Persona personalizada da Tangerina (carregada de `tangerina_persona.txt`)
-- Contexto de conversa mantido
-- Processamento inteligente com acesso a 15 ferramentas
-- Decisão automática de ações baseada no contexto
-
-**Importante:** Em canais de texto, quando a mensagem aciona a Tangerina (menção, palavra-chave ou DM), o bot envia a resposta diretamente no mesmo canal quando o modelo retorna texto voltado ao usuário. Comandos que só executam ações (música, entrar em canal, etc.) permanecem silenciosos.
-
-## Configuração do Piper TTS (Opcional)
-
-Como alternativa ao ElevenLabs, você pode usar Piper TTS (local e gratuito):
-
-1. Instale Piper TTS:
-   ```bash
-   # Linux
-   wget https://github.com/rhasspy/piper/releases/download/v1.2.0/piper_amd64.tar.gz
-   tar -xzf piper_amd64.tar.gz
-   sudo mv piper /usr/local/bin/
-
-   # Ou instale via pip (recomendado)
-   pip install piper-tts
-   ```
-
-2. Baixe um modelo de voz em português:
-   ```bash
-   mkdir -p ~/.piper/models
-   cd ~/.piper/models
-   wget https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx
-   wget https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json
-   ```
-
-3. Configure no `.env`:
-   ```
-   TTS_PROVIDER=piper
-   ```
-
-**Nota**: Piper TTS roda localmente, não requer API keys e funciona offline!
-
-## Configuração do OmniVoice TTS (Opcional)
-
-OmniVoice é um TTS local multilíngue (600+ idiomas) com design de voz fixo. Recomendado para GPUs com 6 GB VRAM usando quantização INT8.
-
-### Sidecar Docker (recomendado)
-
-```bash
-cd deploy
-docker compose up -d omnivoice-tts
-docker compose logs -f omnivoice-tts
-```
-
-Aguarde o health check em `http://localhost:5003/health` (primeira execução baixa o modelo e quantiza para INT8).
-
-### Variáveis no `.env`
-
-```env
-TTS_PROVIDER=omnivoice
-OMNIVOICE_API_URL=http://omnivoice-tts:5003
-OMNIVOICE_INSTRUCT=female, portuguese accent
-OMNIVOICE_PRECISION=int8
-OMNIVOICE_TIMEOUT=90
-PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-```
+### Gerais
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
-| `OMNIVOICE_API_URL` | — | URL do sidecar HTTP |
-| `OMNIVOICE_INSTRUCT` | `female, portuguese accent` | Voz fixa (voice design) |
-| `OMNIVOICE_PRECISION` | `int8` | `int8` (6 GB VRAM), `int4` ou `fp16` (8 GB+) |
-| `OMNIVOICE_TIMEOUT` | `90` | Timeout das requisições TTS |
+| `DISCORD_BOT_TOKEN` | — | Token do bot do Discord (obrigatório) |
+| `LOG_LEVEL` | `INFO` | Nível de log |
+| `SPOTIFY_CLIENT_ID` | — | Client ID do Spotify Developer App |
+| `SPOTIFY_CLIENT_SECRET` | — | Client Secret do Spotify Developer App |
+| `TAVILY_API_KEY` | — | Chave da API Tavily para busca na web |
+| `WEB_SEARCH_ENABLED` | `true` | Habilita a busca na web quando há chave Tavily |
 
-### Teste rápido do sidecar
+### Voz
 
-```bash
-curl http://localhost:5003/health
-curl -X POST http://localhost:5003/tts \
-  -H "Content-Type: application/json" \
-  -d '{"text":"Olá, este é um teste."}' \
-  -o test.wav
-```
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `VOICE_JOIN_READY_PHRASE` | `Tangerina pronta.` | Frase falada ao entrar no canal. Vazio desativa |
+| `VOICE_STT_WARMUP_SEC` | `1.5` | Segundos ignorando áudio após entrar no canal |
+| `VOICE_RECONNECT_DEBOUNCE_SEC` | `10` | Intervalo mínimo entre reconexões de voz |
+| `VOICE_CRYPTO_ERROR_BURST` | `8` | Erros de criptografia em 10 s que disparam a recuperação |
+| `VOICE_CRYPTO_RECONNECT_DEBOUNCE_SEC` | `15` | Intervalo mínimo entre recuperações por erro de criptografia |
 
-### Sidecar standalone
+### Memória (ChromaDB)
 
-```bash
-cd deploy/omnivoice
-docker compose up --build
-```
-
-**Pré-requisitos:** Docker, ~10 GB de disco, GPU NVIDIA opcional (recomendada). Para GPU, instale [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html).
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `MEMORY_ENABLED` | `false` | Habilita memória de longo prazo |
+| `CHROMADB_PATH` | `./data/chromadb` | Caminho dos dados do ChromaDB |
+| `CHROMADB_COLLECTION_NAME` | `tangerina_memory` | Nome da coleção |
+| `EMBEDDING_PROVIDER` | `sentence_transformers` | `sentence_transformers` ou `openai` |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Modelo de embedding OpenAI |
+| `SENTENCE_TRANSFORMER_MODEL` | `all-MiniLM-L6-v2` | Modelo SentenceTransformer |
+| `MAX_RETRIEVAL_RESULTS` | `10` | Número máximo de memórias a recuperar |
+| `MEMORY_SIMILARITY_THRESHOLD` | `0.3` | Limiar de similaridade (limitado a `0.4`) |
+| `MEMORY_RETENTION_DAYS` | `30` | Dias de retenção de memórias |
+| `RECENT_MEMORY_BUFFER_SIZE` | `3` | Interações recentes mantidas em memória |
 
 ## Uso
 
@@ -247,21 +437,34 @@ python app.py
 
 2. O bot se conectará ao Discord e começará a escutar mensagens em todos os canais.
 
-3. O bot processa mensagens usando o provedor de IA configurado (via `MODEL_PROVIDER`) com chamada de funções, permitindo ações inteligentes como:
+3. Chame o bot escrevendo "tangerina" na mensagem, mencionando-o ou enviando uma DM. Por exemplo: `Tangerina, entra no canal de voz`.
+
+4. O bot processa mensagens usando o provedor de IA configurado (via `MODEL_PROVIDER`) com chamada de funções, permitindo ações inteligentes como:
    - Controle de música (YouTube, Spotify)
    - Síntese de voz (TTS)
    - Gerenciamento de canais de voz
    - Respostas contextuais inteligentes
 
+### Funcionalidades do Chatbot
+
+Independente do provedor escolhido, o chatbot oferece:
+- Respostas inteligentes em português brasileiro
+- Integração com comandos de música e voz via chamada de funções
+- Persona personalizada da Tangerina (carregada de `tangerina_persona.txt`)
+- Contexto de conversa mantido quando `MEMORY_ENABLED=true`
+- Decisão automática de ações baseada no contexto
+
+**Importante:** Em canais de texto, o bot envia a resposta diretamente no mesmo canal quando o modelo retorna texto voltado ao usuário. Ações sem texto de resposta permanecem silenciosas.
+
 ## Funcionalidades de IA com Chamada de Funções
 
-O bot utiliza o provedor de IA configurado (ZhipuAI GLM, OpenAI GPT ou Google Gemini) como motor de processamento principal, com acesso a 15 ferramentas:
+O bot utiliza o provedor de IA configurado (xAI Grok, ZhipuAI GLM, OpenAI GPT ou Google Gemini) como motor de processamento principal, com acesso a 16 ferramentas:
 
 ### Ferramentas Disponíveis
 
 1. **GET_Canais** - Lista canais do servidor
 2. **GET_UserVoiceChannel** - Encontra canal de voz do usuário
-3. **SEND_Mensagem** - Envia mensagem no Discord (única ferramenta para respostas)
+3. **SEND_Mensagem** - Envia mensagem no Discord (envia mensagem em outro canal)
 4. **EnterChannel** - Entra em canal de voz
 5. **LeaveChannel** - Sai do canal de voz
 6. **MusicPlay** - Toca música do YouTube/Spotify
@@ -273,41 +476,263 @@ O bot utiliza o provedor de IA configurado (ZhipuAI GLM, OpenAI GPT ou Google Ge
 12. **GET_MusicQueue** - Mostra fila de músicas
 13. **MusicSpotifyPlay** - Toca Spotify específico
 14. **MusicLeave** - Sai do canal e limpa recursos
-15. **TTSSpeak** - Síntese de voz via ElevenLabs, Piper ou OmniVoice
-16. **WebSearch** - Pesquisa na web para obter informações atualizadas
+15. **TTSSpeak** - Síntese de voz via xAI, ElevenLabs, Piper ou OmniVoice
+16. **WebSearch** - Pesquisa na web via Tavily para obter informações atualizadas
 
 O modelo de IA decide automaticamente quais ferramentas usar baseado no contexto da mensagem do usuário.
 
-## Variáveis de Ambiente
+## Comandos de Voz
 
-**Variáveis Obrigatórias:**
-- `DISCORD_BOT_TOKEN` - Token do bot do Discord
+O bot Tangerina escuta comandos de voz em canais de voz do Discord.
 
-**Variáveis de Configuração do Chatbot:**
-- `MODEL_PROVIDER` (opcional, padrão: 'zhipu') - Provedor de IA: 'zhipu', 'openai' ou 'gemini'
-- `ZHIPU_API_KEY` - Chave da API ZhipuAI GLM (obrigatório se MODEL_PROVIDER=zhipu)
-- `OPENAI_API_KEY` - Chave da API OpenAI (obrigatório se MODEL_PROVIDER=openai, também usado para Whisper se WHISPER_PROVIDER=openai)
-- `OPENAI_MODEL` (opcional, padrão: 'gpt-4o-mini') - Modelo OpenAI a ser usado.
-- `GEMINI_API_KEY` - Chave da API Google Gemini (obrigatório se MODEL_PROVIDER=gemini)
+### Como Usar
 
-**Variáveis Opcionais:**
-- `LOG_LEVEL` - Nível de log (padrão: INFO)
-- `SPOTIFY_CLIENT_ID` - Client ID do Spotify Developer App
-- `SPOTIFY_CLIENT_SECRET` - Client Secret do Spotify Developer App
-- `TTS_PROVIDER` - Provedor TTS: 'elevenlabs', 'piper' ou 'omnivoice' (padrão: elevenlabs)
-- `ELEVEN_API_KEY` - Chave da API ElevenLabs para TTS
-- `WHISPER_PROVIDER` - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
+1. Entre em um canal de voz do Discord
+2. Chame o bot por texto, por exemplo `Tangerina, entra no canal de voz`, ou use `POST /enter-channel`
+3. Aguarde o aviso "Tangerina pronta."
+4. Fale seu comando naturalmente em português
+5. O bot transcreverá sua fala e executará o comando
 
-**Variáveis de Memória (ChromaDB):**
-- `MEMORY_ENABLED` - Habilita memória de longo prazo (padrão: false)
-- `CHROMADB_PATH` - Caminho para armazenar dados do ChromaDB (padrão: ./data/chromadb)
-- `CHROMADB_COLLECTION_NAME` - Nome da coleção ChromaDB (padrão: tangerina_memory)
-- `EMBEDDING_PROVIDER` - Provedor de embeddings: 'sentence_transformers' (padrão) ou 'openai'
-- `OPENAI_EMBEDDING_MODEL` - Modelo de embedding OpenAI (padrão: text-embedding-3-small)
-- `SENTENCE_TRANSFORMER_MODEL` - Modelo SentenceTransformer (padrão: all-MiniLM-L6-v2)
-- `MAX_RETRIEVAL_RESULTS` - Número máximo de memórias a recuperar (padrão: 10)
-- `MEMORY_SIMILARITY_THRESHOLD` - Limiar de similaridade para recuperação (padrão: 0.7)
-- `MEMORY_RETENTION_DAYS` - Dias de retenção de memórias (padrão: 30)
+### Palavra de Ativação
+
+O bot reconhece "tangerina" na transcrição de qualquer provedor de STT. Variações próximas, como "Tanjerina" ou "tange rina", também são aceitas. Variações mais distantes, como "Angelina", só valem no início da fala ou logo após uma saudação ("oi", "olá", "ei").
+
+### Modo de Escuta (Listening Mode)
+
+O modo de escuta é ativado ao dizer apenas "tangerina":
+
+1. O bot:
+   - Reduz o volume da música para 20% automaticamente
+   - Toca um aviso sonoro ascendente
+   - Entra em modo de escuta por 5 segundos
+
+2. Durante o modo de escuta, você pode:
+   - Fazer perguntas ao chatbot
+   - Cancelar o modo de escuta usando palavras-chave: 'cancel', 'cancelar', 'stop', 'parar', 'nevermind', 'esquece'
+
+3. Quando você termina de falar, o bot toca um aviso sonoro descendente, restaura o volume e envia a pergunta ao chatbot. A resposta sai por texto e por voz.
+
+4. Após 5 segundos sem interação, o volume é restaurado e o modo de escuta é desativado, sem aviso sonoro.
+
+**Nota:** O modo de escuta requer que haja música tocando e que o volume possa ser ajustado.
+
+### Comandos de Voz Suportados
+
+Os comandos de música funcionam com ou sem "tangerina" antes:
+
+- "toca [música]" ou "play [música]" → tocar música
+- "toca spotify:track:..." ou "play spotify:playlist:..." → tocar do Spotify
+- "para" ou "stop" → parar música
+- "pula" ou "skip" → pular música
+- "pausa" ou "pause" → pausar
+- "continua" ou "resume" → retomar
+- "volume [0-100]" → ajustar volume
+- "fila" ou "queue" → mostrar fila
+- "sai" ou "leave" → sair do canal de voz
+
+Para conversar com o chatbot, diga "tangerina", espere o aviso sonoro e então faça a pergunta.
+
+### Requisitos de Voz
+
+- Bot deve estar no mesmo canal de voz
+- Provedor de transcrição configurado em `WHISPER_PROVIDER`
+- `TTS_PROVIDER=xai` ou `piper` para respostas faladas
+- Um canal de texto em que o bot possa enviar mensagens
+- Microfone funcionando e sem ruído excessivo
+
+### Notas
+
+- O bot processa comandos quando você para de falar
+- As confirmações dos comandos de música são enviadas no primeiro canal de texto disponível
+- Múltiplos usuários podem usar comandos de voz no mesmo canal. As transcrições são feitas uma por vez
+
+### Logs de Desempenho de Voz
+
+Cada etapa de voz grava uma linha `[voice-perf]` com provedor, modelo, latência, fallback e erro. As etapas de um mesmo pedido compartilham o `utterance_id`. Detalhes em [docs/voice-perf.md](docs/voice-perf.md).
+
+```bash
+cd deploy
+docker compose logs -f tangerina-bot | grep '\[voice-perf\]'
+docker compose logs tangerina-bot | grep '\[voice-perf\]' | grep 'ok=false'
+```
+
+## Arquivo de Persona
+
+O bot utiliza um arquivo de persona personalizado para definir o comportamento e personalidade da Tangerina. O arquivo é ignorado pelo Git.
+
+**Localização:**
+- Em execução local: `chatbot/tangerina_persona.txt`
+- Em Docker: `tangerina_persona.txt` na raiz do projeto, montado em `/app/chatbot/tangerina_persona.txt`
+
+**Formato:**
+O arquivo deve conter texto em português brasileiro descrevendo a personalidade, estilo de comunicação e características da Tangerina.
+
+**Fallback:**
+Se o arquivo não for encontrado, o bot utilizará uma persona padrão embutida no código.
+
+**Importante:** Crie o arquivo com conteúdo antes de iniciar o Docker. Se ele não existir, o Docker cria um diretório com esse nome.
+
+## Deploy com Docker
+
+### Arquivos Compose
+
+| Arquivo | Uso |
+|---------|-----|
+| `deploy/docker-compose.yaml` | Stack principal: bot, Piper, OmniVoice, visualizador do ChromaDB e serviços de teste |
+| `deploy/whisper/docker-compose.yml` | Sidecar Whisper. Usa a rede `tangerina-network` criada pelo stack principal |
+| `deploy/docker-compose.test.yml` | Stack de testes avulso e legado. Prefira `./test.sh` |
+| `deploy/piper/docker-compose.yml`, `deploy/omnivoice/docker-compose.yml` | Variantes avulsas cujo contexto de build não corresponde aos Dockerfiles. Use o stack principal |
+
+### Serviços
+
+| Serviço | Porta | Função | Health check |
+|---------|-------|--------|--------------|
+| `tangerina-bot` | 5000 | Bot do Discord e API REST | `/health` |
+| `piper-tts` | 5001 | Síntese de voz local | `/health` |
+| `whisper-asr` | 5002 | Transcrição (compose separado) | `/health` |
+| `omnivoice-tts` | 5003 | Síntese de voz OmniVoice, GPU NVIDIA opcional | `/health` |
+| `chromadb-viz` | 8501 | Visualizador da memória ChromaDB | `/_stcore/health` |
+
+Nenhum desses serviços tem autenticação e as portas são publicadas em todas as interfaces. Bloqueie-as no firewall ou publique apenas em `127.0.0.1`.
+
+### Pré-requisitos
+
+1. Docker e Docker Compose instalados
+2. Arquivo `.env` configurado na raiz do projeto
+3. Arquivo `tangerina_persona.txt` na raiz do projeto
+
+### Iniciar
+
+Inicie apenas os serviços que os provedores escolhidos usam:
+
+```bash
+cd deploy
+
+# Somente provedores na nuvem (ex.: xAI)
+docker compose up -d --build tangerina-bot
+
+# Com Piper e Whisper locais
+docker compose up -d --build tangerina-bot piper-tts
+docker compose -f whisper/docker-compose.yml up -d --build
+```
+
+`docker compose up -d` sem nomes de serviço também inicia `omnivoice-tts` e `chromadb-viz`.
+
+### Verificar Status
+
+```bash
+cd deploy
+docker compose ps
+docker compose logs -f tangerina-bot
+docker compose -f whisper/docker-compose.yml logs -f whisper-asr
+curl http://localhost:5000/health
+```
+
+### Atualizar e Reconstruir Serviços
+
+O código fica dentro das imagens. Depois de atualizar o repositório, reconstrua os serviços afetados:
+
+| Arquivos alterados | Serviço a reconstruir |
+|--------------------|-----------------------|
+| `app.py`, `flask_routes.py`, `chatbot/`, `features/`, `requirements*.txt`, `deploy/Dockerfile` | `tangerina-bot` |
+| `features/voice_perf.py`, `features/voice/whisper_stt.py`, `features/voice/openai_whisper_api.py`, `features/__init__.py`, `features/voice/__init__.py` | `tangerina-bot` e `whisper-asr` |
+| `deploy/whisper/` | `whisper-asr` |
+| `deploy/piper/` | `piper-tts` |
+| `deploy/omnivoice/` | `omnivoice-tts` |
+| `deploy/sanitize_text.py` | `piper-tts` e `omnivoice-tts` |
+| `deploy/chromadb-viz/` | `chromadb-viz` |
+| Documentação e testes | Nenhum |
+
+```bash
+git pull
+cd deploy
+docker compose up -d --build tangerina-bot
+docker compose -f whisper/docker-compose.yml up -d --build whisper-asr
+```
+
+Mudanças no `.env` ou no compose não exigem rebuild, apenas recriar o container com `docker compose up -d <serviço>`. Para o arquivo de persona, use `docker compose up -d --force-recreate tangerina-bot`. `docker compose restart` não aplica mudanças de código nem do `.env`.
+
+### Variáveis de Ambiente no Docker
+
+`tangerina-bot` e `whisper-asr` carregam o `.env` da raiz por `env_file`. As variáveis declaradas em `environment` no compose, como `LOG_LEVEL`, `WHISPER_API_URL`, `OMNIVOICE_API_URL` e `OMNIVOICE_TIMEOUT`, têm prioridade e são lidas do shell. Para que venham do `.env` da raiz, use:
+
+```bash
+cd deploy
+docker compose --env-file ../.env up -d tangerina-bot
+```
+
+### Volumes
+
+- `tangerina_persona.txt` - Arquivo de persona (somente leitura)
+- `logs/` - Montado em `/app/logs`. Os logs do bot saem em `docker compose logs`
+- `tangerina-piper-models` - Modelos Piper TTS (gerenciado pelo Docker)
+- `tangerina-omnivoice-cache` - Cache OmniVoice / HuggingFace (gerenciado pelo Docker)
+- `tangerina-chromadb-data` - Dados do ChromaDB, compartilhado com `chromadb-viz`
+- `deploy/whisper/cache` - Cache dos modelos Whisper
+
+### Rede
+
+Todos os serviços estão conectados à rede `tangerina-network`, permitindo comunicação entre eles.
+
+### Voice smoke (sem Discord)
+
+Para validar TTS + STT (Piper/Whisper e rotas Flask `/tts/preview`, `/stt/transcribe`) sem entrar em canal de voz, veja [docs/voice-smoke.md](docs/voice-smoke.md) e execute `scripts/smoke_voice_roundtrip.sh` contra o host remoto ou local.
+
+## Testes
+
+O projeto inclui uma suíte de testes automatizada com pytest, organizada em testes unitários e de integração, com cobertura de código exigida de pelo menos 70%.
+
+### Executando em Docker
+
+Use o script `test.sh` na raiz do projeto. Ele chama o comando `docker-compose` e usa a mesma imagem da aplicação principal. O arquivo `.env` precisa existir na raiz, mesmo vazio.
+
+```bash
+./test.sh [comando]
+```
+
+- `all` (padrão) - Executa todos os testes com cobertura
+- `unit` - Executa apenas testes unitários (rápido)
+- `integration` - Executa apenas testes de integração
+- `watch` - Executa testes em modo fail-fast (não é file-watching, apenas pytest com `-f`)
+- `coverage` - Executa testes e abre o relatório HTML de cobertura
+- `clean` - Remove artefatos de teste e limpa containers Docker
+
+**Atenção:** `test.sh` derruba os containers do stack principal antes de rodar, e `./test.sh clean` também apaga os volumes dele. Não execute esses comandos, nem `make clean`, na máquina em que o bot está em produção.
+
+### Executando sem Docker
+
+```bash
+pip install -r requirements.txt -r requirements-test.txt
+pytest tests/unit -m unit
+pytest tests/ --cov=chatbot --cov=features --cov=flask_routes --cov-fail-under=70
+```
+
+### Cobertura de Código
+
+- **Requisito mínimo:** 70% de cobertura de linha para `chatbot`, `features` e `flask_routes`, com as exclusões de `.coveragerc`
+- **CI:** GitHub Actions (`.github/workflows/test.yml`) roda a suíte completa em Python 3.10, 3.11 e 3.12
+- **Local:** `./test.sh all` e `./test.sh coverage` também falham se a cobertura estiver abaixo de 70%
+- **Relatório HTML:** Gerado em `htmlcov/index.html` após executar `./test.sh coverage`
+
+### Estrutura de Testes
+
+- **Testes unitários:** `tests/unit/` - Testes de lógica com mocks
+- **Testes de integração:** `tests/integration/` - Testes das rotas Flask e do ChromaDB
+
+### Marcadores pytest
+
+- `@pytest.mark.unit` - Testes unitários. `./test.sh unit` ignora testes sem esse marcador
+- `@pytest.mark.integration` - Testes de integração
+- `@pytest.mark.chromadb` - Testes que usam ChromaDB
+- `@pytest.mark.slow` - Testes lentos
+- `@pytest.mark.retry` - Testes de novas tentativas
+- `@pytest.mark.rate_limit` - Testes de limite de requisições
+
+## Regra de Engenharia
+
+> Faça o que é difícil e certo. Rejeite gambiarras, encare a dificuldade e corrija a causa raiz. Cache, timeouts, limites e tetos são muletas até o código ficar rápido. Vá até os limites da física. Em caminhos críticos e em escala, nunca aceite o primeiro resultado que funciona. Calcule os limites do hardware em largura de banda, ciclos, núcleos ou tempo de quadro, itere com afinco até chegar perto deles e mantenha apenas ganhos medidos. Mantenha simples as correções de bugs fora do caminho crítico.
+
+As convenções para contribuir com o código estão em [AGENTS.md](AGENTS.md).
 
 ## Solução de Problemas
 
@@ -320,13 +745,25 @@ O modelo de IA decide automaticamente quais ferramentas usar baseado no contexto
 ### Mensagens não são processadas
 
 - Verifique se a variável `MODEL_PROVIDER` está configurada corretamente
-- Verifique se a API key correspondente ao provedor está configurada (`ZHIPU_API_KEY`, `OPENAI_API_KEY` ou `GEMINI_API_KEY`)
+- Verifique se a API key correspondente ao provedor está configurada (`XAI_API_KEY`, `ZHIPU_API_KEY`, `OPENAI_API_KEY` ou `GEMINI_API_KEY`)
 - Verifique os logs para erros
-- Verifique se o bot tem permissões para ler mensagens no canal
+- Verifique se o bot tem permissões para ler e enviar mensagens no canal
 
 ### Bot não lê conteúdo das mensagens
 
 - Certifique-se de que MESSAGE CONTENT INTENT está habilitado nas configurações do bot
+
+### Bot não responde à voz
+
+- Procure `DAVE decryption active on voice receive` e `Voice receive stats` nos logs. `dave_failed` e `decode_failed` devem ficar em zero
+- `Empty transcript` indica que o provedor de STT não reconheceu fala
+- Procure linhas `[voice-perf]` com `ok=false` ou `fallback=true`
+- Com `WHISPER_PROVIDER=sidecar`, confirme que `whisper-asr` está no ar
+
+### Bot não fala
+
+- Confirme `TTS_PROVIDER=xai` ou `piper`
+- Com Piper no Docker, confirme `PIPER_API_URL=http://piper-tts:5001`
 
 ### Erro: "PyNaCl library needed in order to use voice"
 
@@ -353,7 +790,7 @@ pip install PyNaCl
 
 ## API REST Endpoints
 
-O bot expõe uma API REST na porta 5000 para controle via HTTP.
+O bot expõe uma API REST na porta 5000 para controle via HTTP. A API não tem autenticação, então mantenha essa porta fora da internet pública.
 
 ### Base URL
 ```
@@ -680,6 +1117,8 @@ GET /music/queue?guild_id=123456789012345678
 ```
 
 #### POST /tts/piper/speak
+Requer `TTS_PROVIDER=piper`.
+
 **Corpo da Requisição:**
 ```json
 {
@@ -715,7 +1154,34 @@ GET /music/queue?guild_id=123456789012345678
 }
 ```
 
-### Chatbot ZhipuAI GLM
+#### POST /tts/preview
+
+Gera áudio WAV sem entrar em canal de voz. `provider` aceita `piper` (padrão) ou `omnivoice`, desde que configurado. `xai` e `elevenlabs` não são suportados.
+
+```bash
+curl -X POST http://localhost:5000/tts/preview \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Olá!","provider":"piper"}' -o preview.wav
+```
+
+### Transcrição
+
+#### POST /stt/transcribe
+
+Encaminha um arquivo de áudio (multipart, campo `file`, campo opcional `prompt`) ao sidecar Whisper, qualquer que seja o `WHISPER_PROVIDER`.
+
+```bash
+curl -X POST http://localhost:5000/stt/transcribe -F "file=@preview.wav;type=audio/wav"
+```
+
+**Resposta (Sucesso):**
+```json
+{
+  "text": "Olá!"
+}
+```
+
+### Chatbot
 
 #### POST /chatbot/message
 **Corpo da Requisição:**
@@ -762,258 +1228,14 @@ GET /music/queue?guild_id=123456789012345678
 ### Notas sobre a API
 
 - Todos os valores `guild_id` e `channel_id` devem ser inteiros (IDs Discord snowflake)
-- Todos os endpoints POST requerem um corpo JSON com `Content-Type: application/json`
-- O endpoint `/music/queue` usa parâmetros de query em vez de corpo de requisição
+- Os endpoints POST requerem um corpo JSON com `Content-Type: application/json`, exceto `/stt/transcribe`
+- `/music/queue` e `/user/voice-channel` usam parâmetros de query
 - Valores de timeout:
-  - `/music/play` e `/tts/speak`: 30 segundos
+  - `/music/play` e `/chatbot/message`: 30 segundos
+  - `/music/spotify/play`: 60 segundos
+  - `/tts/speak`: 30 segundos, ou `OMNIVOICE_TIMEOUT` com OmniVoice
+  - `/tts/piper/speak`: 30 segundos
+  - `/tts/omnivoice/speak`: `OMNIVOICE_TIMEOUT` + 30 segundos
   - Todos os outros endpoints: 10 segundos
-- O endpoint TTS requer a variável de ambiente `ELEVEN_API_KEY` configurada
-- Todos os endpoints de música requerem que o bot esteja em um canal de voz (use `/enter-channel` primeiro)
-
-### Comandos de Voz
-
-O bot Tangerina agora pode escutar comandos de voz em canais de voz do Discord!
-
-#### Como Usar
-
-1. Entre em um canal de voz do Discord
-2. Convide o bot para o canal de voz (use `!play` ou comando similar)
-3. Fale seu comando naturalmente em português
-4. O bot transcreverá sua fala e executará o comando
-
-#### Modo de Escuta (Listening Mode)
-
-O bot possui um modo de escuta especial ativado pela palavra-chave "tangerina":
-
-**Como Funciona:**
-1. Quando você diz "tangerina" em um canal de voz, o bot:
-   - Reduz o volume da música para 20% automaticamente
-   - Entra em modo de escuta por 5 segundos
-   - Aguarda comandos conversacionais ou interações com o chatbot
-
-2. Durante o modo de escuta, você pode:
-   - Fazer perguntas ao chatbot
-   - Dar comandos conversacionais
-   - Cancelar o modo de escuta usando palavras-chave: 'cancel', 'cancelar', 'stop', 'parar', 'nevermind', 'esquece'
-
-3. Após 5 segundos sem interação ou após processar o comando:
-   - O volume da música é restaurado automaticamente
-   - O modo de escuta é desativado
-
-**Nota:** O modo de escuta requer que haja música tocando e que o volume possa ser ajustado.
-
-#### Comandos de Voz Suportados
-
-Todos os comandos de música funcionam por voz:
-- "toca [música]" ou "play [música]" → tocar música
-- "toca spotify:track:..." ou "play spotify:playlist:..." → tocar do Spotify
-- "para" ou "stop" → parar música
-- "pula" ou "skip" → pular música
-- "pausa" ou "pause" → pausar
-- "continua" ou "resume" → retomar
-- "volume [0-100]" → ajustar volume
-- "fila" ou "queue" → mostrar fila
-- "sai" ou "leave" → sair do canal de voz
-
-**Comandos de Chatbot:**
-- "tangerina [pergunta]" → ativa modo de escuta e processa pergunta (em canal de voz)
-- Conversas normais em canais de texto quando o bot é mencionado
-
-#### Requisitos
-
-- Bot deve estar no mesmo canal de voz
-- Provedor de transcrição configurado (GLM-ASR-2512 via ZHIPU_API_KEY ou Whisper local)
-- Microfone funcionando e sem ruído excessivo
-
-#### Variáveis de Ambiente
-
-- `WHISPER_PROVIDER` (opcional) - Provedor de transcrição: `zhipu`, `openai`, `openai-api`, `sidecar` (padrão: `openai-api` se `OPENAI_API_KEY` definida, senão `sidecar`)
-- `ZHIPU_API_KEY` (opcional) - Chave da API ZhipuAI GLM para chatbot e transcrição (necessário se WHISPER_PROVIDER=zhipu)
-- `TTS_PROVIDER` (opcional) - Provedor TTS: 'elevenlabs', 'piper' ou 'omnivoice' (padrão: elevenlabs)
-- `ELEVEN_API_KEY` (opcional) - Chave da API ElevenLabs para TTS
-
-#### Docker Build com Whisper
-
-Para usar Whisper local no Docker, construa a imagem com o build arg:
-
-```bash
-docker build --build-arg WHISPER_PROVIDER=openai -t tangerina .
-```
-
-Se não especificar o build arg, o comportamento padrão (GLM-ASR-2512) será mantido.
-
-#### Notas
-
-- O bot processa comandos quando você para de falar
-- Comandos são transcritos e processados automaticamente
-- Respostas podem ser por texto ou por voz (TTS)
-- Múltiplos usuários podem usar comandos de voz simultaneamente
-
-## Arquivo de Persona
-
-O bot utiliza um arquivo de persona personalizado para definir o comportamento e personalidade da Tangerina:
-
-**Localização:**
-- Em execução local: `chatbot/tangerina_persona.txt`
-- Em Docker: montado como volume em `/app/chatbot/tangerina_persona.txt`
-
-**Formato:**
-O arquivo deve conter texto em português brasileiro descrevendo a personalidade, estilo de comunicação e características da Tangerina.
-
-**Fallback:**
-Se o arquivo não for encontrado, o bot utilizará uma persona padrão embutida no código.
-
-**Importante:** Para usar o arquivo de persona no Docker, certifique-se de montar o volume corretamente no `docker-compose.yaml`.
-
-## Estrutura do Projeto
-
-O projeto está organizado em módulos para facilitar manutenção e extensão:
-
-```
-Tangerina/
-├── chatbot/              # Integrações com provedores de IA
-│   ├── zhipu_integration.py
-│   ├── openai_integration.py
-│   ├── gemini_integration.py
-│   └── model_helper.py
-├── features/             # Funcionalidades do bot
-│   ├── music/           # Controle de música (YouTube, Spotify)
-│   ├── tts/             # Síntese de voz (ElevenLabs, Piper)
-│   └── voice/           # Comandos de voz e transcrição
-├── deploy/              # Arquivos de deployment
-│   ├── docker-compose.yaml
-│   ├── Dockerfile
-│   ├── piper/          # Serviço Piper TTS
-│   ├── omnivoice/      # Serviço OmniVoice TTS
-│   └── whisper/        # Serviço Whisper (opcional)
-├── app.py              # Arquivo principal do bot
-├── flask_routes.py     # API REST
-└── requirements.txt    # Dependências Python
-```
-
-## Deploy com Docker
-
-O projeto inclui uma configuração completa do Docker Compose para facilitar o deployment:
-
-### Estrutura de Serviços
-
-O `docker-compose.yaml` define os seguintes serviços:
-
-1. **tangerina-bot** - Serviço principal do bot Discord
-   - Porta: 5000 (API REST)
-   - Volume: `tangerina_persona.txt` (persona do bot)
-   - Volume: `logs/` (logs da aplicação)
-   - Health check: `/health`
-
-2. **piper-tts** - Serviço de síntese de voz local (opcional)
-   - Porta: 5001
-   - Volume: modelos Piper TTS
-   - Health check: `/health`
-
-3. **omnivoice-tts** - Serviço OmniVoice TTS local (opcional)
-   - Porta: 5003
-   - Volume: cache HuggingFace / pesos quantizados
-   - GPU NVIDIA opcional (INT8 padrão para 6 GB VRAM)
-   - Health check: `/health`
-
-### Pré-requisitos
-
-1. Docker e Docker Compose instalados
-2. Arquivo `.env` configurado na raiz do projeto
-3. Arquivo `tangerina_persona.txt` na raiz do projeto (será montado como volume)
-
-### Deploy
-
-1. Configure o arquivo `.env` com todas as variáveis necessárias
-2. Certifique-se de que o arquivo `tangerina_persona.txt` existe na raiz do projeto
-3. Execute o docker-compose:
-   ```bash
-   cd deploy
-   docker-compose up -d
-   ```
-
-### Verificar Status
-
-Verifique o status dos serviços:
-```bash
-docker-compose ps
-```
-
-Verifique os logs:
-```bash
-docker-compose logs -f tangerina-bot
-```
-
-### Health Checks
-
-Os serviços incluem health checks automáticos:
-- Bot principal: `http://localhost:5000/health`
-- Piper TTS: `http://localhost:5001/health`
-- OmniVoice TTS: `http://localhost:5003/health`
-
-### Voice smoke (sem Discord)
-
-Para validar TTS + STT (Piper/Whisper e rotas Flask `/tts/preview`, `/stt/transcribe`) sem entrar em canal de voz, veja [docs/voice-smoke.md](docs/voice-smoke.md) e execute `scripts/smoke_voice_roundtrip.sh` contra o host remoto ou local.
-
-### Variáveis de Ambiente no Docker
-
-Todas as variáveis de ambiente definidas no arquivo `.env` na raiz do projeto são automaticamente carregadas pelo Docker Compose. Certifique-se de configurar:
-- `MODEL_PROVIDER` e a respectiva API key
-- `DISCORD_BOT_TOKEN`
-- Outras variáveis conforme necessário
-
-### Volumes
-
-**Volumes Montados:**
-- `tangerina_persona.txt` - Arquivo de persona (read-only)
-- `logs/` - Diretório de logs (read-write)
-- `piper_models/` - Modelos Piper TTS (gerenciado pelo Docker)
-- `omnivoice_cache/` - Cache OmniVoice / HuggingFace (gerenciado pelo Docker)
-
-### Rede
-
-Todos os serviços estão conectados à rede `tangerina-network`, permitindo comunicação entre eles.
-
-## Test Suite
-
-O projeto inclui uma suíte de testes automatizada executada via Docker usando o mesmo container da aplicação principal. Os testes são organizados em testes unitários e de integração, com cobertura de código exigida de pelo menos 70%.
-
-### Executando Testes
-
-Use o script `test.sh` na raiz do projeto para executar os testes:
-
-```bash
-./test.sh [comando]
-```
-
-**Comandos disponíveis:**
-
-- `all` (padrão) - Executa todos os testes com cobertura
-- `unit` - Executa apenas testes unitários (rápido)
-- `integration` - Executa apenas testes de integração
-- `watch` - Executa testes em modo fail-fast (não é file-watching, apenas pytest com `-f`)
-- `coverage` - Executa testes e abre o relatório HTML de cobertura
-- `clean` - Remove artefatos de teste e limpa containers Docker
-
-Os testes são executados usando o mesmo Dockerfile e imagem da aplicação principal, eliminando a necessidade de um container separado e reduzindo o uso de recursos e tempo de deployment.
-
-### Cobertura de Código
-
-- **Requisito mínimo:** 70% de cobertura de linha para `chatbot`, `features` e `flask_routes`
-- **CI:** GitHub Actions verifica automaticamente o threshold de 70%
-- **Local:** `./test.sh all` e `./test.sh coverage` também falham se a cobertura estiver abaixo de 70%
-- **Relatório HTML:** Gerado em `htmlcov/index.html` após executar `./test.sh coverage`
-
-### Estrutura de Testes
-
-- **Testes unitários:** `tests/unit/` - Testes de lógica pura com mocks
-- **Testes de integração:** `tests/integration/` - Testes com dependências reais (ex: ChromaDB)
-
-### Marcadores pytest
-
-Os testes usam marcadores para categorização:
-
-- `@pytest.mark.unit` - Testes unitários
-- `@pytest.mark.integration` - Testes de integração
-- `@pytest.mark.chromadb` - Testes que usam ChromaDB
-- `@pytest.mark.slow` - Testes lentos
+- `/tts/speak` usa o provedor definido em `TTS_PROVIDER`
+- `/music/play` entra sozinho no canal de voz informado. Os demais endpoints de música requerem que o bot esteja em um canal de voz (use `/enter-channel` primeiro)
