@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterator, List, Optional, Union
 
 LOG_PREFIX = "[voice-perf]"
 UTTERANCE_ID_HEADER = "X-Utterance-Id"
+SIDECAR_MODEL_HEADER = "X-Voice-Model"
 MISSING_VALUE = "none"
 REDACTED_VALUE = "redacted"
 MAX_VALUE_LENGTH = 64
@@ -206,11 +207,28 @@ def record_error(error: Union[BaseException, str]) -> None:
         perf.fail(error)
 
 
-def record_model_fallback(model: str) -> None:
+def record_model(model: str, fallback: bool) -> None:
     perf = _active_stage.get()
     if perf:
         perf.model = model
-        perf.mark_fallback("model_error")
+        if fallback:
+            perf.mark_fallback("model_error")
+
+
+def sidecar_model_header(model: str) -> str:
+    return _format_value(model)
+
+
+def apply_sidecar_model(perf: Optional[VoiceStage], headers: Any) -> None:
+    if not perf:
+        return
+    model = headers.get(SIDECAR_MODEL_HEADER)
+    if isinstance(model, str) and model:
+        perf.model = model
+
+
+def record_sidecar_model(headers: Any) -> None:
+    apply_sidecar_model(_active_stage.get(), headers)
 
 
 def whisper_sidecar_model() -> str:
