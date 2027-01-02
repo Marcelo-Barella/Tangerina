@@ -1,4 +1,5 @@
 import asyncio
+import audioop
 import io
 import math
 import random
@@ -172,6 +173,19 @@ class TestChimeEchoDetection:
     @pytest.mark.parametrize('chime', [RISING_CHIME, FALLING_CHIME])
     def test_detects_chime_echo(self, chime):
         assert is_chime_echo(bytes(FRAME_BYTES * 3) + chime) is True
+
+    @pytest.mark.parametrize('chime', [RISING_CHIME, FALLING_CHIME])
+    def test_detects_chime_echo_over_music(self, chime):
+        music = audioop.mul(generate_chime((220.0, 330.0, 1100.0)), 2, 1.2)
+        assert is_chime_echo(audioop.add(chime, music, 2)) is True
+
+    def test_ignores_single_or_unordered_notes(self):
+        assert is_chime_echo(generate_chime((523.25, 523.25, 523.25))) is False
+        assert is_chime_echo(generate_chime((523.25, 783.99, 659.25))) is False
+
+    def test_keeps_clip_dominated_by_louder_audio(self):
+        quiet_chime = audioop.mul(RISING_CHIME, 2, 0.1)
+        assert is_chime_echo(quiet_chime + NOISE_CHUNK * 6) is False
 
     def test_ignores_other_audio(self):
         assert is_chime_echo(NOISE_CHUNK * 20) is False

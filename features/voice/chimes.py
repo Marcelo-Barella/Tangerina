@@ -2,7 +2,8 @@ import audioop
 import math
 import struct
 import threading
-from typing import Any, Callable, Sequence
+from collections import Counter
+from typing import Any, Callable, List, Optional, Sequence
 
 CHIME_SAMPLE_RATE = 48000
 CHIME_SAMPLE_WIDTH = 2
@@ -17,7 +18,8 @@ CHIME_CAPTURE_GUARD_SEC = CHIME_DURATION_SEC + 0.6
 CHIME_FRAME_BYTES = 3840
 ECHO_DECIMATION = 8
 ECHO_MIN_RMS = 100
-ECHO_TONE_RATIO = 0.5
+ECHO_TONE_RATIO = 0.25
+ECHO_MIN_NOTE_FRAMES = 2
 
 
 def _samples_for(milliseconds: int) -> int:
@@ -100,13 +102,23 @@ def _tone_ratio(samples: Sequence[int], frequency: float) -> float:
     return 2 * power / (len(samples) * energy)
 
 
-def _is_chime_frame(frame: bytes) -> bool:
+def _chime_note(frame: bytes) -> Optional[float]:
     samples = struct.unpack(f'<{len(frame) // 2}h', frame)[::2 * ECHO_DECIMATION]
-    return any(_tone_ratio(samples, frequency) >= ECHO_TONE_RATIO for frequency in CHIME_FREQUENCIES)
+    ratio, frequency = max((_tone_ratio(samples, frequency), frequency) for frequency in CHIME_FREQUENCIES)
+    return frequency if ratio >= ECHO_TONE_RATIO else None
+
+
+def _is_chime_sequence(notes: List[float]) -> bool:
+    sequence = [CHIME_FREQUENCIES.index(note) for note, count in Counter(notes).items() if count >= ECHO_MIN_NOTE_FRAMES]
+    steps = {after - before for before, after in zip(sequence, sequence[1:])}
+    return steps in ({1}, {-1})
 
 
 def is_chime_echo(pcm: bytes) -> bool:
     frames = [pcm[start:start + CHIME_FRAME_BYTES] for start in range(0, len(pcm) - CHIME_FRAME_BYTES + 1, CHIME_FRAME_BYTES)]
-    audible = [frame for frame in frames if audioop.rms(frame, CHIME_SAMPLE_WIDTH) >= ECHO_MIN_RMS]
-    chime_frames = sum(_is_chime_frame(frame) for frame in audible)
-    return chime_frames * 2 > len(audible)
+    levels = [(frame, audioop.rms(frame, CHIME_SAMPLE_WIDTH)) for frame in frames]
+    audible = [(_chime_note(frame), level ** 2) for frame, level in levels if level >= ECHO_MIN_RMS]
+    chime_frames = [(note, energy) for note, energy in audible if note is not None]
+    chime_energy = sum(energy for _, energy in chime_frames)
+    total_energy = sum(energy for _, energy in audible)
+    return chime_energy * 2 > total_energy and _is_chime_sequence([note for note, _ in chime_frames])
