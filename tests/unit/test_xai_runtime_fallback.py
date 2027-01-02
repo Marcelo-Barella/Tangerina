@@ -5,6 +5,7 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import pytest
 import requests
 from google.genai import types
@@ -18,6 +19,7 @@ from chatbot.zhipu_integration import ZhipuChatbot
 from features.tts.xai_tts import XAI_TTS_TIMEOUT, XAITTSClient
 from features.voice_perf import utterance_scope, voice_stage
 from flask_routes import TTS_SPEAK_TIMEOUT, create_flask_app
+from tests.fixtures.discord_fixtures import create_caller_bot
 from tests.unit.test_app_startup import _cleanup_app_import_stubs
 from tests.unit.test_voice_perf import PerfLog, _aiohttp_session, _member, _music_bot, _sink, _speak, _wav
 from tests.unit.test_xai_provider import ERROR_REPLY, FakeHTTP, _boot, _text_reply, _tool_reply
@@ -381,8 +383,10 @@ class TestNoRepeatedSideEffects:
         http.reply(status=503, content=b"down")
         provider = _openai(_completion(REPLY))
         play = AsyncMock(return_value={"success": True, "message": "Tocando abc"})
-        text, calls = await _chatbot(("openai", provider)).generate_response_with_tools(
-            "toca abc", guild_id=1, channel_id=2, app_functions={"play_music": play}
+        chatbot = _chatbot(("openai", provider))
+        chatbot.bot = create_caller_bot(1, 3, 2)
+        text, calls = await chatbot.generate_response_with_tools(
+            "toca abc", guild_id=1, channel_id=2, user_id=3, app_functions={"play_music": play}
         )
         assert text == REPLY
         assert [call["tool"] for call in calls] == ["MusicPlay"]
@@ -416,11 +420,11 @@ class TestNoRepeatedSideEffects:
     async def test_rephrased_message_is_not_sent_twice(self, http):
         http.reply(_tool_reply("c1", "SEND_Mensagem", '{"channel_id": 2, "text": "original"}'))
         http.reply(status=500, content=b"down")
-        channel = MagicMock(send=AsyncMock())
+        channel = MagicMock(spec=discord.TextChannel, id=2, send=AsyncMock())
         provider = _openai(_completion(calls=[("SEND_Mensagem", {"channel_id": 2, "text": "outra"})]), _completion(""))
         chatbot = _chatbot(("openai", provider))
-        chatbot.bot = MagicMock(get_channel=MagicMock(return_value=channel))
-        text, calls = await chatbot.generate_response_with_tools("manda", channel_id=2)
+        chatbot.bot = create_caller_bot(1, 3, text_channels=[channel])
+        text, calls = await chatbot.generate_response_with_tools("manda", guild_id=1, channel_id=2, user_id=3)
         channel.send.assert_awaited_once_with("original")
         assert text == "original"
         assert [call["parameters"]["text"] for call in calls] == ["original"]
@@ -488,6 +492,7 @@ class TestNoRepeatedSideEffects:
             _completion(calls=[("GET_UserVoiceChannel", {"guild_id": 1, "user_id": 3})]), _completion(REPLY)
         )
         chatbot = _chatbot(("openai", provider))
+        chatbot.bot = create_caller_bot(1, 3, 2)
         chatbot.music_bot = MagicMock(join_voice_channel=AsyncMock(side_effect=RuntimeError("lost")))
         await chatbot.generate_response_with_tools(
             "entra no canal de voz", guild_id=1, user_id=3, app_functions={"get_user_voice_channel": lookup}

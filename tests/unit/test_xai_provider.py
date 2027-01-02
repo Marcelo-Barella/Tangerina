@@ -210,7 +210,7 @@ class TestChat:
         tool = http.json_body(0)["tools"][0]
         assert set(tool) == {"type", "name", "description", "parameters"}
         assert http.json_body(1)["input"][-2:] == [
-            {"type": "function_call", "call_id": "call-1", "name": "MusicStop", "arguments": '{"guild_id": 1}'},
+            {"type": "function_call", "call_id": "call-1", "name": "MusicStop", "arguments": '{}'},
             {"type": "function_call_output", "call_id": "call-1", "output": '{"success": true}'},
         ]
 

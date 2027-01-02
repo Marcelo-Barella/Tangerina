@@ -109,7 +109,7 @@ def convert_tools_to_gemini_format(tools: List[Dict]) -> List[types.Tool]:
         schema_dict = {"type": types.Type.OBJECT.value, "properties": properties}
         if required:
             schema_dict["required"] = required
-        schema = types.Schema(**schema_dict)
+        schema = types.Schema(**schema_dict) if properties else None
         
         function_declaration = types.FunctionDeclaration(
             name=func_name,

@@ -7,6 +7,14 @@ from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 
 from chatbot.provider_errors import PROVIDER_WIDE_ERRORS, classify_error
+from chatbot.tool_access import (
+    CALLER_TOOLS,
+    VOICE_CHANNEL_TOOLS,
+    can_write,
+    find_caller,
+    find_caller_voice_channel_id,
+    find_guild_channel,
+)
 from chatbot.tool_response import derive_action_reply, resolve_tool_response
 from chatbot.voice_join import is_join_voice_request, text_claims_voice_join
 from features.voice_perf import record_error
@@ -39,6 +47,7 @@ SYSTEM_PROMPT_TEMPLATE = "\n".join([
     "- Use o sistema de chamadas de ferramentas da API para executar ações",
     "- Quando uma ferramenta for executada com sucesso, informe o usuário de forma natural",
     "- O usuário que envia mensagens não é você; nunca o chame de Tangerina nem use @Tangerina para se referir a ele",
+    "- As ferramentas já agem no servidor, no usuário e no canal de voz atuais; não informe guild_id nem user_id",
     "- Não chame LeaveChannel quando o usuário pedir para entrar em um canal de voz",
     "- Para entrar em canal de voz use SEMPRE EnterChannel; nunca diga que entrou via SEND_Mensagem",
     "- Para mencionar o usuário use <@user_id> com o user_id do contexto; nunca @ seguido só de números",
@@ -55,10 +64,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Lista todos os canais de voz do servidor Discord",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -69,11 +76,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Encontra o canal de voz onde o usuário está atualmente",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
-                        "user_id": {"type": "integer", "description": "ID do usuário Discord"}
-                    },
-                    "required": ["guild_id", "user_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -85,7 +89,7 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "channel_id": {"type": "integer", "description": "ID do canal Discord onde enviar a mensagem"},
+                        "channel_id": {"type": "integer", "description": "ID do canal Discord, no servidor atual, onde enviar a mensagem"},
                         "text": {"type": "string", "description": "Texto da mensagem a ser enviada"}
                     },
                     "required": ["channel_id", "text"]
@@ -96,18 +100,11 @@ def build_tools_schema() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "EnterChannel",
-                "description": (
-                    "Entra em um canal de voz do Discord especificado por channel_id. "
-                    "Caso não tenha o channel_id, use a ferramenta GET_UserVoiceChannel para obter o canal de voz atual do usuário. "
-                    "Caso o usuário não esteja em nenhum canal de voz, use a ferramenta GET_Canais para obter a lista de canais disponíveis."
-                ),
+                "description": "Entra no canal de voz do Discord onde o usuário está. Chame diretamente, sem consultar o canal antes.",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
-                        "channel_id": {"type": "integer", "description": "ID do canal de voz"}
-                    },
-                    "required": ["guild_id", "channel_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -118,10 +115,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Sai do canal de voz do Discord",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -133,11 +128,9 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
-                        "channel_id": {"type": "integer", "description": "ID do canal de voz"},
                         "query": {"type": "string", "description": "Nome da música, URL do YouTube ou URI do Spotify"}
                     },
-                    "required": ["guild_id", "channel_id", "query"]
+                    "required": ["query"]
                 }
             }
         },
@@ -148,10 +141,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Para a música e limpa a fila",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -162,10 +153,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Pula a música atual",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -176,10 +165,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Pausa a reprodução de música",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -190,10 +177,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Retoma a reprodução de música pausada",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -205,10 +190,9 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
                         "volume": {"type": "integer", "description": "Volume entre 0 e 100", "minimum": 0, "maximum": 100}
                     },
-                    "required": ["guild_id", "volume"]
+                    "required": ["volume"]
                 }
             }
         },
@@ -220,13 +204,12 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
                         "limit": {"type": "integer", "description": "Número máximo de itens da fila a retornar (padrão: todos)"},
                         "info_level": {"type": "string", "enum": ["all", "name", "link", "minimal"], "description": "Nível de informação: 'all' (título, url, duração, artistas), 'name' (apenas título), 'link' (título e url), 'minimal' (título e posição)"},
                         "offset": {"type": "integer", "description": "Posição inicial na fila para paginação (padrão: 0)"},
                         "include_current": {"type": "boolean", "description": "Incluir música atual em reprodução (padrão: true)"}
                     },
-                    "required": ["guild_id"]
+                    "required": []
                 }
             }
         },
@@ -238,11 +221,9 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
-                        "channel_id": {"type": "integer", "description": "ID do canal de voz"},
                         "spotify_uri": {"type": "string", "description": "URI do Spotify (track, playlist ou album)"}
                     },
-                    "required": ["guild_id", "channel_id", "spotify_uri"]
+                    "required": ["spotify_uri"]
                 }
             }
         },
@@ -253,10 +234,8 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "description": "Sai do canal de voz e limpa todos os recursos de música",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"}
-                    },
-                    "required": ["guild_id"]
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -268,11 +247,9 @@ def build_tools_schema() -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "guild_id": {"type": "integer", "description": "ID do servidor Discord"},
-                        "channel_id": {"type": "integer", "description": "ID do canal de voz"},
                         "text": {"type": "string", "description": "Texto a ser convertido em fala"}
                     },
-                    "required": ["guild_id", "channel_id", "text"]
+                    "required": ["text"]
                 }
             }
         },
@@ -442,10 +419,9 @@ class BaseChatbot(ABC):
                     break
         if not uvc or not uvc.get("in_voice_channel") or not uvc.get("channel_id"):
             return
-        voice_guild_id = uvc.get("guild_id") or guild_id
-        if voice_guild_id is None:
+        if guild_id is None:
             return
-        params = {"guild_id": int(voice_guild_id), "channel_id": int(uvc["channel_id"])}
+        params = {}
         result = await self._call_tool(
             "EnterChannel", params, app_functions, guild_id, user_id=user_id
         )
@@ -453,9 +429,10 @@ class BaseChatbot(ABC):
         logger.info(f"Auto EnterChannel after join request: {json.dumps(result, ensure_ascii=False)}")
 
     def _completed_enter_channel(
-        self, tool_name: str, parameters: Dict[str, Any], tool_calls_executed: List[Dict[str, Any]]
+        self, tool_name: str, guild_id: Optional[int], user_id: Optional[int],
+        tool_calls_executed: List[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
-        if tool_name != "EnterChannel" or not isinstance(parameters, dict):
+        if tool_name != "EnterChannel":
             return None
         for call in reversed(tool_calls_executed):
             if call.get("tool") in ("GET_Canais", "GET_UserVoiceChannel", "GET_MusicQueue", "SEND_Mensagem", "WebSearch"):
@@ -463,7 +440,8 @@ class BaseChatbot(ABC):
             result = call.get("result") or {}
             if call.get("tool") != "EnterChannel" or not result.get("success"):
                 return None
-            if str(result.get("channel_id")) == str(parameters.get("channel_id")):
+            voice_channel_id = self._caller_voice_channel_id(guild_id, user_id)
+            if voice_channel_id is not None and result.get("channel_id") == voice_channel_id:
                 logger.info(f"Reusing EnterChannel result for channel {result.get('channel_id')}")
                 return result
             return None
@@ -482,37 +460,56 @@ class BaseChatbot(ABC):
         
         return message
 
+    def _caller_voice_channel_id(self, guild_id: Optional[int], user_id: Optional[int]) -> Optional[int]:
+        guild = self.bot.get_guild(guild_id) if self.bot and guild_id is not None else None
+        return find_caller_voice_channel_id(guild, user_id)
+
+    def _drop_undeclared_parameters(self, tool_name: str, parameters: Dict[str, Any]) -> None:
+        if tool_name not in self._tool_mapping:
+            return
+        declared = self._tool_mapping[tool_name]["properties"]
+        for name in [name for name in parameters if name not in declared]:
+            del parameters[name]
+
     async def _call_tool(self, tool_name: str, parameters: Dict[str, Any], app_functions: Dict[str, Any],
                         guild_id: Optional[int] = None, channel_id: Optional[int] = None,
                         user_id: Optional[int] = None) -> Dict[str, Any]:
-        required = self._tool_mapping.get(tool_name, {}).get("required", [])
-        
-        for param_name, param_value in [("guild_id", guild_id), ("channel_id", channel_id), ("user_id", user_id)]:
-            if param_name in required and param_name not in parameters and param_value is not None:
-                parameters[param_name] = param_value
+        self._drop_undeclared_parameters(tool_name, parameters)
+        if tool_name == "SEND_Mensagem" and "channel_id" not in parameters and channel_id is not None:
+            parameters["channel_id"] = channel_id
         
         logger.info(f"Tool call: {tool_name} with parameters: {json.dumps(parameters, ensure_ascii=False)}")
         
         is_valid, error_msg = self._validate_parameters(tool_name, parameters)
         if not is_valid:
             return {"success": False, "error": error_msg}
+
+        if tool_name != "WebSearch" and guild_id is None:
+            return {"success": False, "error": "Esta ferramenta só funciona dentro de um servidor."}
+        if tool_name in CALLER_TOOLS and user_id is None:
+            return {"success": False, "error": "Não consegui identificar quem fez o pedido."}
+        voice_channel_id = None
+        if tool_name in VOICE_CHANNEL_TOOLS:
+            voice_channel_id = self._caller_voice_channel_id(guild_id, user_id)
+            if voice_channel_id is None:
+                return {"success": False, "error": "Entre em um canal de voz primeiro."}
         
         tool_handlers = {
-            "GET_Canais": self._handle_get_canais,
-            "GET_UserVoiceChannel": lambda p, f: self._call_app_function("get_user_voice_channel", f, int(p["guild_id"]), int(p["user_id"])),
-            "SEND_Mensagem": self._handle_send_mensagem,
-            "EnterChannel": self._handle_enter_channel,
-            "LeaveChannel": lambda p, f: self._call_app_function("leave_music", f, int(p["guild_id"])),
-            "MusicPlay": lambda p, f: self._call_app_function("play_music", f, int(p["guild_id"]), int(p["channel_id"]), str(p["query"])),
-            "MusicStop": lambda p, f: self._call_app_function("stop_music", f, int(p["guild_id"])),
-            "MusicSkip": lambda p, f: self._call_app_function("skip_music", f, int(p["guild_id"])),
-            "MusicPause": lambda p, f: self._call_app_function("pause_music", f, int(p["guild_id"])),
-            "MusicResume": lambda p, f: self._call_app_function("resume_music", f, int(p["guild_id"])),
-            "MusicVolume": lambda p, f: self._call_app_function("set_volume", f, int(p["guild_id"]), int(p["volume"])),
-            "GET_MusicQueue": self._handle_get_music_queue,
-            "MusicSpotifyPlay": lambda p, f: self._call_app_function("play_spotify_music", f, int(p["guild_id"]), int(p["channel_id"]), str(p["spotify_uri"])),
-            "MusicLeave": lambda p, f: self._call_app_function("leave_music", f, int(p["guild_id"])),
-            "TTSSpeak": lambda p, f: self._call_app_function("speak_tts", f, int(p["guild_id"]), int(p["channel_id"]), str(p["text"])),
+            "GET_Canais": lambda p, f: self._handle_get_canais(guild_id),
+            "GET_UserVoiceChannel": lambda p, f: self._call_app_function("get_user_voice_channel", f, guild_id, user_id),
+            "SEND_Mensagem": lambda p, f: self._handle_send_mensagem(p, guild_id, user_id),
+            "EnterChannel": lambda p, f: self._handle_enter_channel(guild_id, voice_channel_id),
+            "LeaveChannel": lambda p, f: self._call_app_function("leave_music", f, guild_id),
+            "MusicPlay": lambda p, f: self._call_app_function("play_music", f, guild_id, voice_channel_id, str(p["query"])),
+            "MusicStop": lambda p, f: self._call_app_function("stop_music", f, guild_id),
+            "MusicSkip": lambda p, f: self._call_app_function("skip_music", f, guild_id),
+            "MusicPause": lambda p, f: self._call_app_function("pause_music", f, guild_id),
+            "MusicResume": lambda p, f: self._call_app_function("resume_music", f, guild_id),
+            "MusicVolume": lambda p, f: self._call_app_function("set_volume", f, guild_id, int(p["volume"])),
+            "GET_MusicQueue": lambda p, f: self._handle_get_music_queue(p, f, guild_id),
+            "MusicSpotifyPlay": lambda p, f: self._call_app_function("play_spotify_music", f, guild_id, voice_channel_id, str(p["spotify_uri"])),
+            "MusicLeave": lambda p, f: self._call_app_function("leave_music", f, guild_id),
+            "TTSSpeak": lambda p, f: self._call_app_function("speak_tts", f, guild_id, voice_channel_id, str(p["text"])),
             "WebSearch": self._handle_web_search
         }
         
@@ -537,15 +534,13 @@ class BaseChatbot(ABC):
         func = app_functions.get(func_name)
         return await func(*args) if func else {"success": False, "error": "Function not available"}
 
-    async def _handle_get_canais(self, parameters: Dict[str, Any], app_functions: Dict[str, Any]) -> Dict[str, Any]:
-        guild_id = int(parameters["guild_id"])
+    async def _handle_get_canais(self, guild_id: int) -> Dict[str, Any]:
         guild = self.bot.get_guild(guild_id) if self.bot else None
         if not guild:
             return {"success": False, "error": f"Guild {guild_id} not found"}
         return {"success": True, "channels": [{"id": ch.id, "name": ch.name, "type": str(ch.type)} for ch in guild.voice_channels]}
 
-    async def _handle_get_music_queue(self, parameters: Dict[str, Any], app_functions: Dict[str, Any]) -> Dict[str, Any]:
-        guild_id = int(parameters["guild_id"])
+    async def _handle_get_music_queue(self, parameters: Dict[str, Any], app_functions: Dict[str, Any], guild_id: int) -> Dict[str, Any]:
         limit = parameters.get("limit")
         info_level = parameters.get("info_level", "all")
         offset = int(parameters.get("offset", 0))
@@ -553,7 +548,7 @@ class BaseChatbot(ABC):
         
         return await self._call_app_function("get_queue", app_functions, guild_id, limit, info_level, offset, include_current)
 
-    async def _handle_send_mensagem(self, parameters: Dict[str, Any], app_functions: Dict[str, Any]) -> Dict[str, Any]:
+    async def _handle_send_mensagem(self, parameters: Dict[str, Any], guild_id: int, user_id: int) -> Dict[str, Any]:
         if not self.bot:
             return {"success": False, "error": "Bot instance not available"}
         text = str(parameters["text"])
@@ -563,18 +558,24 @@ class BaseChatbot(ABC):
                 "success": False,
                 "error": "Para entrar em canal de voz use EnterChannel, não SEND_Mensagem.",
             }
-        channel = self.bot.get_channel(int(parameters["channel_id"]))
+        target_channel_id = int(parameters["channel_id"])
+        guild = self.bot.get_guild(guild_id)
+        channel = find_guild_channel(guild, target_channel_id) if guild else None
         if not channel:
-            return {"success": False, "error": f"Channel {parameters['channel_id']} not found"}
-        await channel.send(str(parameters["text"]))
+            return {"success": False, "error": f"Canal {target_channel_id} não encontrado neste servidor."}
+        caller = await find_caller(guild, user_id)
+        if caller is None or not await can_write(channel, caller):
+            logger.warning(f"Blocked SEND_Mensagem to channel {target_channel_id} for user {user_id}")
+            return {"success": False, "error": "Você não tem permissão para enviar mensagens nesse canal."}
+        await channel.send(text)
         return {"success": True, "message": "Message sent"}
 
-    async def _handle_enter_channel(self, parameters: Dict[str, Any], app_functions: Dict[str, Any]) -> Dict[str, Any]:
+    async def _handle_enter_channel(self, guild_id: int, voice_channel_id: int) -> Dict[str, Any]:
         if not self.music_bot:
             return {"success": False, "error": "Music bot not available"}
-        vc = await self.music_bot.join_voice_channel(int(parameters["guild_id"]), int(parameters["channel_id"]))
+        vc = await self.music_bot.join_voice_channel(guild_id, voice_channel_id)
         if vc:
-            return {"success": True, "channel_id": parameters["channel_id"], "channel_name": vc.channel.name if vc.channel else None}
+            return {"success": True, "channel_id": voice_channel_id, "channel_name": vc.channel.name if vc.channel else None}
         return {"success": False, "error": "Failed to join voice channel"}
 
     async def _handle_web_search(self, parameters: Dict[str, Any], app_functions: Dict[str, Any]) -> Dict[str, Any]:
@@ -599,8 +600,6 @@ class BaseChatbot(ABC):
         system_content = build_system_text(self.persona_context)
         
         context_info = []
-        if guild_id is not None:
-            context_info.append(f"ID do servidor atual (guild_id): {guild_id}")
         if channel_id is not None:
             context_info.append(f"ID do canal atual (channel_id): {channel_id}")
         if user_id is not None:
@@ -608,7 +607,6 @@ class BaseChatbot(ABC):
         
         if context_info:
             system_content += "\n\nCONTEXTO ATUAL:\n" + "\n".join(context_info)
-            system_content += "\n\nIMPORTANTE: Ao chamar ferramentas que requerem guild_id, channel_id ou user_id, use SEMPRE os valores do contexto atual acima. NUNCA use valores mockados ou de exemplo."
         
         if retrieved_memories:
             if isinstance(retrieved_memories, dict):
@@ -670,7 +668,7 @@ class BaseChatbot(ABC):
 
         xml_patterns = [
             (r"<tool_call>(\w+)(.*?)</tool_call>", True),
-            (r"^(\w+)\s*\n\s*(.*?)</tool_call>", True),
+            (r"^(\w+)(?:\s*\n\s*(.*?)|\s*)</tool_call>", True),
         ]
 
         for pattern, use_xml_args in xml_patterns:
@@ -678,8 +676,8 @@ class BaseChatbot(ABC):
             if match:
                 tool_name = match.group(1).strip()
                 if tool_name in tool_names:
-                    params = self._parse_xml_args(match.group(2)) if use_xml_args else {}
-                    if params or not use_xml_args:
+                    params = self._parse_xml_args(match.group(2) or "") if use_xml_args else {}
+                    if params or not use_xml_args or self._accepts_empty_call(tool_name, match.group(2) or ""):
                         return tool_name, params
 
         for tool_name in tool_names:
@@ -700,6 +698,9 @@ class BaseChatbot(ABC):
                         continue
 
         return None
+
+    def _accepts_empty_call(self, tool_name: str, args_content: str) -> bool:
+        return not args_content.strip() and not self._tool_mapping[tool_name]["required"]
 
     def _extract_text_from_malformed_tool_call(self, content: str) -> Optional[str]:
         patterns = [
@@ -729,6 +730,9 @@ class BaseChatbot(ABC):
         if not tool_name:
             return None
         
+        if isinstance(tool_params_str, str) and not tool_params_str.strip():
+            tool_params_str = "{}"
+
         try:
             tool_params = json.loads(tool_params_str) if isinstance(tool_params_str, str) else tool_params_str
             if isinstance(tool_params, dict):
@@ -747,7 +751,7 @@ class BaseChatbot(ABC):
             return None
         
         tool_name, tool_params = parsed_tool
-        tool_result = self._completed_enter_channel(tool_name, tool_params, tool_calls_executed)
+        tool_result = self._completed_enter_channel(tool_name, guild_id, user_id, tool_calls_executed)
         if tool_result is None:
             tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
         tool_calls_executed.append({"tool": tool_name, "parameters": tool_params, "result": tool_result})
@@ -803,7 +807,7 @@ class BaseChatbot(ABC):
                             continue
                         
                         tool_name, tool_params = parsed
-                        tool_result = self._completed_enter_channel(tool_name, tool_params, tool_calls_executed)
+                        tool_result = self._completed_enter_channel(tool_name, guild_id, user_id, tool_calls_executed)
                         if tool_result is None:
                             tool_result = await self._call_tool(tool_name, tool_params, app_functions or {}, guild_id, channel_id, user_id)
                         tool_calls_executed.append({"tool": tool_name, "parameters": tool_params, "result": tool_result})
