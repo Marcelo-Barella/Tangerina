@@ -247,3 +247,10 @@ class TestAppPiperRegistration:
         ):
             app_module = _reload_app(env)
         assert "piper" not in app_module.tts_providers
+
+
+@pytest.mark.unit
+def test_run_discord_disables_duplicate_log_handler():
+    app_module = _reload_app({"DISCORD_BOT_TOKEN": "test-token"})
+    app_module.run_discord()
+    app_module.bot.run.assert_called_once_with("test-token", log_handler=None)
