@@ -24,6 +24,7 @@ Guidance for coding agents working on Tangerina, a Brazilian Portuguese Discord 
 | `chatbot/provider_errors.py`, `chatbot/chat_fallback.py` | Provider error classes and chat handoff to a fallback provider |
 | `chatbot/memory_manager.py`, `chatbot/embedding_service.py` | Optional ChromaDB long-term memory |
 | `chatbot/web_search_service.py` | Optional Tavily web search |
+| `chatbot/tool_access.py` | Caller voice channel lookup and `SEND_Mensagem` permission checks |
 | `chatbot/tool_response.py`, `chatbot/voice_join.py` | Replies after tool calls, join-voice intent detection |
 | `features/discord/chatbot_reply.py` | Decides which messages trigger the bot and posts replies |
 | `features/music/` | Voice connections (`music_bot.py`), playback API (`music_service.py`), Spotify |
@@ -61,6 +62,7 @@ Each stage logs one `[voice-perf]` line. See [docs/voice-perf.md](docs/voice-per
 - `.dockerignore` is an allowlist. Add any new top-level path that a Dockerfile copies. `deploy/Dockerfile` copies only `app.py`, `flask_routes.py`, `chatbot/` and `features/` into the runtime image.
 - Wrap new voice stages in `voice_stage` and forward `utterance_headers()` to sidecars. Sidecars return the model they ran in `X-Voice-Model`, and the bot records it with `record_sidecar_model`. Chat providers call `record_model(model, fallback)`. `[voice-perf]` lines must never contain secrets or message text.
 - Raise `ProviderError` for provider failures and log handoffs with `record_provider_fallback`. Add a new lookup-only tool to `READ_ONLY_TOOLS` in `chatbot/chat_fallback.py`.
+- Tool handlers take the guild, user and voice channel from the turn context in `BaseChatbot._call_tool`. Never accept `guild_id`, `user_id` or a voice `channel_id` from the model. Add a tool that needs the caller's voice channel to `VOICE_CHANNEL_TOOLS` in `chatbot/tool_access.py`.
 - The REST API and sidecars have no authentication. Do not expose their ports publicly.
 - Replies shown to Discord users are in Brazilian Portuguese.
 

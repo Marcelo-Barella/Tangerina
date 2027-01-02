@@ -128,7 +128,11 @@ if not DISCORD_BOT_TOKEN:
 intents = Intents.default()
 intents.message_content = True
 intents.voice_states = True
-bot = commands.Bot(command_prefix='!', intents=intents)
+bot = commands.Bot(
+    command_prefix='!',
+    intents=intents,
+    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+)
 bot_loop: Optional[asyncio.AbstractEventLoop] = None
 
 music_bot = MusicBot(bot)

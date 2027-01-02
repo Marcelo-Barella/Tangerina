@@ -479,8 +479,8 @@ O bot utiliza o provedor de IA configurado (xAI Grok, ZhipuAI GLM, OpenAI GPT ou
 
 1. **GET_Canais** - Lista canais do servidor
 2. **GET_UserVoiceChannel** - Encontra canal de voz do usuário
-3. **SEND_Mensagem** - Envia mensagem no Discord (envia mensagem em outro canal)
-4. **EnterChannel** - Entra em canal de voz
+3. **SEND_Mensagem** - Envia mensagem em outro canal do mesmo servidor, desde que o usuário possa escrever nele
+4. **EnterChannel** - Entra no canal de voz do usuário
 5. **LeaveChannel** - Sai do canal de voz
 6. **MusicPlay** - Toca música do YouTube/Spotify
 7. **MusicStop** - Para música e limpa fila
@@ -495,6 +495,8 @@ O bot utiliza o provedor de IA configurado (xAI Grok, ZhipuAI GLM, OpenAI GPT ou
 16. **WebSearch** - Pesquisa na web via Tavily para obter informações atualizadas
 
 O modelo de IA decide automaticamente quais ferramentas usar baseado no contexto da mensagem do usuário.
+
+O servidor e o usuário de cada ferramenta são sempre os da mensagem que acionou o bot. `EnterChannel`, `MusicPlay`, `MusicSpotifyPlay` e `TTSSpeak` usam o canal de voz em que o usuário está e falham se ele não estiver em um. Em DMs, apenas `WebSearch` funciona. Mensagens enviadas pelo bot não notificam `@everyone`, `@here` nem cargos.
 
 ## Comandos de Voz
 

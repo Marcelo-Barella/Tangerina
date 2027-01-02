@@ -7,6 +7,7 @@ import pytest
 
 
 def _install_app_stubs() -> None:
+    importlib.import_module("chatbot.tool_access")
     for name in _STUBBED_MODULES:
         _stash_module(name)
 
@@ -254,3 +255,11 @@ def test_run_discord_disables_duplicate_log_handler():
     app_module = _reload_app({"DISCORD_BOT_TOKEN": "test-token"})
     app_module.run_discord()
     app_module.bot.run.assert_called_once_with("test-token", log_handler=None)
+
+
+@pytest.mark.unit
+def test_bot_disables_everyone_and_role_mentions():
+    app_module = _reload_app({"DISCORD_BOT_TOKEN": "test-token"})
+    app_module.discord.AllowedMentions.assert_called_once_with(everyone=False, roles=False)
+    kwargs = app_module.commands.Bot.call_args.kwargs
+    assert kwargs["allowed_mentions"] is app_module.discord.AllowedMentions.return_value

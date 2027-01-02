@@ -14,6 +14,7 @@ from chatbot.model_helper import (
 )
 from chatbot.voice_join import is_join_voice_request, text_claims_voice_join
 from chatbot.tool_response import resolve_tool_response
+from tests.fixtures.discord_fixtures import create_caller_bot
 
 @pytest.mark.unit
 class TestBuildToolsSchema:
@@ -76,9 +77,7 @@ class TestBuildToolMapping:
     def test_music_play_required_parameters(self):
         schema = build_tools_schema()
         mapping = build_tool_mapping(schema)
-        assert 'guild_id' in mapping['MusicPlay']['required']
-        assert 'channel_id' in mapping['MusicPlay']['required']
-        assert 'query' in mapping['MusicPlay']['required']
+        assert mapping['MusicPlay']['required'] == ['query']
 
 
 @pytest.mark.unit
@@ -431,7 +430,6 @@ class TestBaseChatbotValidateParameters:
         valid, error = test_chatbot._validate_parameters('MusicPlay', {'guild_id': 123})
         assert not valid
         assert 'Missing required parameters' in error
-        assert 'channel_id' in error
         assert 'query' in error
 
     def test_validate_parameters_validates_volume_range(self, test_chatbot):
@@ -678,6 +676,7 @@ class TestJoinVoiceHelpers:
         voice_client = MagicMock()
         voice_client.channel.name = "Geral"
         test_chatbot.music_bot.join_voice_channel = AsyncMock(return_value=voice_client)
+        test_chatbot.bot = create_caller_bot(123, 789, 456)
 
         tool_calls = [
             {
@@ -759,10 +758,11 @@ class TestJoinVoiceHelpers:
         test_chatbot.bot = MagicMock()
         result = await test_chatbot._handle_send_mensagem(
             {"channel_id": 1, "text": "entrei na chamada!"},
-            {},
+            123,
+            789,
         )
         assert result["success"] is False
-        test_chatbot.bot.get_channel.assert_not_called()
+        test_chatbot.bot.get_guild.assert_not_called()
 
 
 def _make_tool_calls_api_response(tool_name: str, params: dict, tool_call_id: str = "tc1"):
@@ -791,6 +791,7 @@ class TestGenerateResponseApiFailure:
                 self._tool_mapping = build_tool_mapping(self._tools_schema)
                 self.persona_context = ""
                 self._api_call = 0
+                self.bot = create_caller_bot(123, 789, 456)
                 self.music_bot = MagicMock()
                 voice_client = MagicMock()
                 voice_client.channel.name = "Geral"
@@ -853,13 +854,14 @@ class TestGenerateResponseApiFailure:
         entered = {"tool": "EnterChannel", "result": {"success": True, "channel_id": 456}}
         left = {"tool": "LeaveChannel", "result": {"success": True}}
         reuse = api_failure_chatbot._completed_enter_channel
-        assert reuse("EnterChannel", {"channel_id": 999}, [entered]) is None
-        assert reuse("EnterChannel", {"channel_id": 456}, [entered, left]) is None
-        assert reuse("EnterChannel", {"channel_id": 456}, []) is None
+        other = {"tool": "EnterChannel", "result": {"success": True, "channel_id": 999}}
+        assert reuse("EnterChannel", 123, 789, [other]) is None
+        assert reuse("EnterChannel", 123, 789, [entered, left]) is None
+        assert reuse("EnterChannel", 123, 789, []) is None
         moved = {"tool": "MusicPlay", "result": {"success": True}}
         lookup = {"tool": "GET_UserVoiceChannel", "result": {"success": True}}
-        assert reuse("EnterChannel", {"channel_id": 456}, [entered, moved]) is None
-        assert reuse("EnterChannel", {"channel_id": 456}, [entered, lookup]) == entered["result"]
+        assert reuse("EnterChannel", 123, 789, [entered, moved]) is None
+        assert reuse("EnterChannel", 123, 789, [entered, lookup]) == entered["result"]
 
     @pytest.mark.asyncio
     async def test_text_enter_after_auto_enter_reuses_result(self, api_failure_chatbot):

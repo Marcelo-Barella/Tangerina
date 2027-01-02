@@ -58,3 +58,19 @@ def create_mock_voice_client(guild_id=TEST_GUILD_ID, channel=None):
     vc.disconnect = AsyncMock()
     vc.source = None
     return vc
+
+
+def create_caller_bot(guild_id, user_id, voice_channel_id=None, text_channels=()):
+    import discord
+
+    guild = MagicMock(id=guild_id)
+    voice_channel = MagicMock(id=voice_channel_id, voice_states={user_id: MagicMock()})
+    guild.voice_channels = [voice_channel] if voice_channel_id is not None else []
+    guild.stage_channels = []
+    channels = {channel.id: channel for channel in text_channels}
+    for channel in text_channels:
+        channel.guild = guild
+        channel.permissions_for = MagicMock(return_value=discord.Permissions(view_channel=True, send_messages=True))
+    guild.get_channel_or_thread = MagicMock(side_effect=channels.get)
+    guild.get_member = MagicMock(return_value=MagicMock(id=user_id))
+    return MagicMock(get_guild=MagicMock(side_effect={guild_id: guild}.get))
