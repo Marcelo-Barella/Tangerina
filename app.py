@@ -54,6 +54,9 @@ try:
 except ImportError:
     create_omnivoice_client = None
 
+from chatbot.xai_config import XAI_PROVIDER, is_xai_provider, usable_api_key, xai_api_key_from_env
+from chatbot.xai_integration import UnavailableChatbot, XAIChatbot
+from features.tts.xai_tts import XAITTSClient
 from features.music.music_bot import MusicBot, YTDLSource
 from features.voice.voice_recv_patches import apply_voice_recv_patches
 from features.music.music_service import MusicService, _resolve_voice_channel
@@ -86,6 +89,32 @@ def _whisper_provider_from_env(openai_api_key: Optional[str]) -> str:
     return 'sidecar'
 
 
+def _resolve_xai_provider(env_name: str, provider: str, fallback: str) -> str:
+    if not is_xai_provider(provider):
+        return provider
+    if xai_api_key_from_env():
+        return XAI_PROVIDER
+    logger.warning(f"{env_name}={provider} but XAI_API_KEY is missing or a placeholder; falling back to {fallback}")
+    return fallback
+
+
+def _build_xai_fallback_chatbot():
+    for name in ('zhipu', 'gemini', 'openai'):
+        chatbot_class, key = provider_map[name]
+        key = usable_api_key(key)
+        if not chatbot_class or not key:
+            continue
+        try:
+            fallback_chatbot = chatbot_class(key, None, None, memory_manager, web_search_service)
+        except Exception as e:
+            logger.error(f"{name.capitalize()} fallback chatbot failed to initialize: {e}")
+            continue
+        logger.warning(f"MODEL_PROVIDER={MODEL_PROVIDER} but XAI_API_KEY is missing or a placeholder; falling back to {name}")
+        return name, fallback_chatbot
+    logger.warning(f"MODEL_PROVIDER={MODEL_PROVIDER} but XAI_API_KEY is missing or a placeholder and no other chat provider is keyed; chat replies are unavailable")
+    return XAI_PROVIDER, UnavailableChatbot()
+
+
 DISCORD_BOT_TOKEN = os.getenv('DISCORD_BOT_TOKEN')
 if not DISCORD_BOT_TOKEN:
     raise ValueError('DISCORD_BOT_TOKEN environment variable is required')
@@ -100,7 +129,7 @@ bot_loop: Optional[asyncio.AbstractEventLoop] = None
 music_bot = MusicBot(bot)
 music_bot.zhipu_api_key = os.getenv('ZHIPU_API_KEY')
 _openai_api_key = _openai_api_key_from_env()
-music_bot.whisper_provider = _whisper_provider_from_env(_openai_api_key)
+music_bot.whisper_provider = _resolve_xai_provider('WHISPER_PROVIDER', _whisper_provider_from_env(_openai_api_key), 'sidecar')
 music_bot.openai_api_key = _openai_api_key
 
 spotify_client = None
@@ -138,11 +167,16 @@ MODEL_PROVIDER = os.getenv('MODEL_PROVIDER', 'zhipu')
 provider_map = {
     'openai': (OpenAIChatbot, _openai_api_key),
     'gemini': (GeminiChatbot, os.getenv('GEMINI_API_KEY')),
-    'zhipu': (ZhipuChatbot, os.getenv('ZHIPU_API_KEY'))
+    'zhipu': (ZhipuChatbot, os.getenv('ZHIPU_API_KEY')),
+    XAI_PROVIDER: (XAIChatbot, xai_api_key_from_env())
 }
 
 chatbot = None
-if MODEL_PROVIDER in provider_map and (ChatbotClass := provider_map[MODEL_PROVIDER][0]) and (api_key := provider_map[MODEL_PROVIDER][1]):
+if is_xai_provider(MODEL_PROVIDER) and not xai_api_key_from_env():
+    MODEL_PROVIDER, chatbot = _build_xai_fallback_chatbot()
+elif is_xai_provider(MODEL_PROVIDER):
+    MODEL_PROVIDER = XAI_PROVIDER
+if chatbot is None and MODEL_PROVIDER in provider_map and (ChatbotClass := provider_map[MODEL_PROVIDER][0]) and (api_key := provider_map[MODEL_PROVIDER][1]):
     try:
         chatbot = ChatbotClass(api_key, None, None, memory_manager, web_search_service)
         logger.info(f"{MODEL_PROVIDER.capitalize()} chatbot initialized")
@@ -150,7 +184,7 @@ if MODEL_PROVIDER in provider_map and (ChatbotClass := provider_map[MODEL_PROVID
         logger.warning(f"{MODEL_PROVIDER.capitalize()} chatbot disabled: {e}")
 
 tts_providers = {}
-TTS_PROVIDER = os.getenv('TTS_PROVIDER', 'elevenlabs')
+TTS_PROVIDER = _resolve_xai_provider('TTS_PROVIDER', os.getenv('TTS_PROVIDER', 'elevenlabs'), 'piper')
 ELEVEN_API_KEY = os.getenv('ELEVEN_API_KEY')
 
 if TTS_PROVIDER == 'elevenlabs' and ELEVEN_API_KEY and set_eleven_api_key:
@@ -163,6 +197,9 @@ elif TTS_PROVIDER == 'piper' and PiperTTS:
         logger.info("Piper TTS enabled")
     except Exception as e:
         logger.warning(f"Piper TTS disabled: {e}")
+elif TTS_PROVIDER == XAI_PROVIDER:
+    tts_providers[XAI_PROVIDER] = XAITTSClient(xai_api_key_from_env())
+    logger.info("xAI TTS enabled")
 if create_omnivoice_client and (
     TTS_PROVIDER == 'omnivoice' or os.getenv('OMNIVOICE_API_URL')
 ):

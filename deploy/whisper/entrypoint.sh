@@ -1,7 +1,10 @@
 #!/bin/sh
 set -e
 echo "Starting Whisper ASR sidecar..."
-if [ -n "${OPENAI_API_KEY}" ]; then
+if echo "${WHISPER_PROVIDER}" | grep -qiE '^[[:space:]]*(xai|grok)[[:space:]]*$'; then
+  echo "Provider: local openai-whisper (WHISPER_PROVIDER=${WHISPER_PROVIDER})"
+  echo "WHISPER_MODEL=${WHISPER_MODEL:-base}"
+elif [ -n "${OPENAI_API_KEY}" ]; then
   echo "Provider: OpenAI Whisper API (whisper-1)"
 else
   echo "Provider: local openai-whisper (OPENAI_API_KEY not set)"
