@@ -19,6 +19,7 @@ from features.tts.xai_tts import XAITTSClient
 from features.voice.voice_commands import VoiceCommandSink
 from features.voice_perf import (
     UTTERANCE_ID_HEADER,
+    WAV_HEADER_LIMIT,
     VoiceStage,
     current_utterance_id,
     short_error,
@@ -228,6 +229,14 @@ class TestFormat:
         assert wav_duration_ms(stream) == 750
         assert stream.tell() == 0
         assert wav_duration_ms(b"nope") is None
+
+    def test_wav_duration_reads_only_header(self):
+        audio = bytearray(_wav(5000))
+        audio[40:44] = b"\xff\xff\xff\xff"
+        stream = MagicMock(wraps=io.BytesIO(bytes(audio)))
+        assert wav_duration_ms(stream) == 5000
+        stream.read.assert_called_once_with(WAV_HEADER_LIMIT)
+        assert stream.tell() == 0
 
 
 class TestPropagation:

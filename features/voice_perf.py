@@ -17,6 +17,7 @@ MISSING_VALUE = "none"
 REDACTED_VALUE = "redacted"
 MAX_VALUE_LENGTH = 64
 MIN_SECRET_LENGTH = 8
+WAV_HEADER_LIMIT = 4096
 
 _UNSAFE_CHARS_RE = re.compile(r"[^A-Za-z0-9._:/,+-]")
 _UTTERANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -95,20 +96,27 @@ def short_error(error: Union[BaseException, str]) -> str:
     return name
 
 
+def _stream_duration_ms(stream: Any) -> int:
+    position = stream.tell()
+    try:
+        header = io.BytesIO(stream.read(WAV_HEADER_LIMIT))
+        size = stream.seek(0, io.SEEK_END) - position
+    finally:
+        stream.seek(position)
+    with wave.open(header, "rb") as wav_file:
+        frame_size = wav_file.getnchannels() * wav_file.getsampwidth()
+        frames = min(wav_file.getnframes(), (size - header.tell()) // frame_size)
+        return round(frames * 1000 / wav_file.getframerate())
+
+
 def wav_duration_ms(source: Any) -> Optional[int]:
     try:
         if isinstance(source, str):
             with open(source, "rb") as handle:
-                source = handle.read()
-        elif not isinstance(source, bytes):
-            position = source.tell()
-            data = source.read()
-            source.seek(position)
-            source = data
-        with wave.open(io.BytesIO(source), "rb") as wav_file:
-            frame_size = wav_file.getnchannels() * wav_file.getsampwidth()
-            frames = len(wav_file.readframes(wav_file.getnframes())) // frame_size
-            return round(frames * 1000 / wav_file.getframerate())
+                return _stream_duration_ms(handle)
+        if isinstance(source, bytes):
+            return _stream_duration_ms(io.BytesIO(source))
+        return _stream_duration_ms(source)
     except Exception:
         return None
 
