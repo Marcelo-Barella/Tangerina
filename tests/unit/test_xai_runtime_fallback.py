@@ -15,8 +15,9 @@ from chatbot.provider_errors import ProviderError, classify_error, classify_stat
 from chatbot.xai_config import post_xai
 from chatbot.xai_integration import XAI_CHAT_TIMEOUT, XAIChatbot
 from chatbot.zhipu_integration import ZhipuChatbot
-from features.tts.xai_tts import XAITTSClient
+from features.tts.xai_tts import XAI_TTS_TIMEOUT, XAITTSClient
 from features.voice_perf import utterance_scope, voice_stage
+from flask_routes import TTS_SPEAK_TIMEOUT, create_flask_app
 from tests.unit.test_app_startup import _cleanup_app_import_stubs
 from tests.unit.test_voice_perf import PerfLog, _aiohttp_session, _member, _music_bot, _sink, _speak, _wav
 from tests.unit.test_xai_provider import ERROR_REPLY, FakeHTTP, _boot, _text_reply, _tool_reply
@@ -264,6 +265,23 @@ class TestTTSFallback:
                 await _speak("xai", {"xai": XAITTSClient(FAKE_KEY, piper)})
         piper.generate_speech.assert_not_called()
         assert _outcome(perf.records[0]) == ("xai", "false", "none", "OSError", "false")
+
+    @pytest.mark.parametrize("has_fallback,expected", [
+        (True, TTS_SPEAK_TIMEOUT + XAI_TTS_TIMEOUT),
+        (False, TTS_SPEAK_TIMEOUT),
+    ])
+    def test_speak_route_waits_for_fallback(self, tmp_path, has_fallback, expected):
+        client = XAITTSClient(FAKE_KEY, _piper(tmp_path) if has_fallback else None)
+        app, set_loop = create_flask_app(
+            MagicMock(), MagicMock(), MagicMock(), None, MagicMock(), tts_providers={"xai": client}
+        )
+        set_loop(MagicMock())
+        future = MagicMock()
+        future.result.return_value = {"success": True}
+        with patch("flask_routes.asyncio.run_coroutine_threadsafe", return_value=future):
+            response = app.test_client().post("/tts/speak", json={"guild_id": 1, "channel_id": 2, "text": "oi"})
+        assert response.status_code == 200
+        future.result.assert_called_once_with(timeout=expected)
 
 
 class TestChatFallback:

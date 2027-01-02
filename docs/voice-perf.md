@@ -40,7 +40,7 @@ Fallback and sidecar lines:
 When an xAI STT, TTS or chat call fails, the same request goes once to another provider. xAI is not retried and the next request tries xAI again.
 
 - `stt` uses the local Whisper sidecar at `WHISPER_API_URL`. An empty transcript is a valid result.
-- `tts` uses Piper. In Docker this needs `PIPER_API_URL=http://piper-tts:5001`.
+- `tts` uses Piper. In Docker this needs `PIPER_API_URL=http://piper-tts:5001`. With Piper available, `/tts/speak` waits up to 60 s so that both attempts fit.
 - `llm` tries each keyed provider once, in the order zhipu, gemini, openai. These clients run with SDK retries off and the same 60 s timeout as xAI.
 
 The line shows the provider and model that served the request, `fallback=true`, and the class of the failure in `fallback_reason`. `latency_ms` includes the failed attempt. If the fallback also fails, `error` holds its error. Several failures in one chat turn are joined with commas.
