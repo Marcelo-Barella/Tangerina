@@ -7,8 +7,8 @@ services:
       service: tangerina-bot
     environment:
       WHISPER_PROVIDER: ${WHISPER_PROVIDER:-sidecar}
-      WHISPER_API_URL: http://whisper-asr:5002
-      PIPER_API_URL: http://piper-tts:5001
+      WHISPER_API_URL: ${WHISPER_API_URL:-http://whisper-asr:5002}
+      PIPER_API_URL: ${PIPER_API_URL:-http://piper-tts:5001}
       OMNIVOICE_API_URL: http://omnivoice-tts:5003
 
   piper-tts:

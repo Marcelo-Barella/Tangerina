@@ -128,6 +128,31 @@ jobs:
         jq -e '.services["tangerina-bot"].environment.WHISPER_PROVIDER == "xai"' resolved.json
         jq -e '.services["whisper-asr"].cpus == 1.5' resolved.json
         jq -e '[.services[].ports[].host_ip] | length == 3 and all(. == "127.0.0.1")' resolved.json
+        jq -e '.services["tangerina-bot"].environment | .PIPER_API_URL == "http://piper-tts:5001" and .WHISPER_API_URL == "http://whisper-asr:5002"' resolved.json
+
+    - name: Validate fallback settings passthrough
+      run: |
+        cat > .env <<'ENV'
+        MODEL_PROVIDER=xai
+        TTS_PROVIDER=xai
+        WHISPER_PROVIDER=xai
+        XAI_API_KEY=ci-xai
+        XAI_BASE_URL=http://127.0.0.1:9/v1
+        XAI_MODEL=ci-model
+        XAI_STT_MODEL=ci-stt
+        XAI_TTS_VOICE=ci-voice
+        ZHIPU_API_KEY=ci-zhipu
+        GEMINI_API_KEY=ci-gemini
+        OPENAI_API_KEY=ci-openai
+        OPENAI_MODEL=ci-openai-model
+        WHISPER_API_URL=http://ci-whisper:5002
+        WHISPER_MODEL=small
+        WHISPER_LANGUAGE=en
+        WHISPER_TRANSCRIPTION_TIMEOUT=20
+        PIPER_API_URL=http://ci-piper:5001
+        ENV
+        docker compose -f docker-compose.prod.yaml config --format json > resolved.json
+        jq -e --rawfile env .env '.services["tangerina-bot"].environment as $bot | [$env | split("\n")[] | select(. != "") | capture("(?<k>[^=]+)=(?<v>.*)") | $bot[.k] == .v] | all' resolved.json
 
     - name: Validate isolated test compose
       run: |

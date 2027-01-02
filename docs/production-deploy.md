@@ -12,7 +12,7 @@
 | `omnivoice-tts` | 5003 | `--profile omnivoice` |
 | `chromadb-viz` | 8501 | `--profile chromadb-viz` |
 
-The Whisper and Piper sidecars stay up when xAI is selected, so the bot can fall back to them.
+The Whisper and Piper sidecars stay up when xAI is selected, so the bot can fall back to them at startup and when an xAI call fails.
 
 ## Requirements
 
@@ -46,6 +46,8 @@ Put every setting in the root `.env`. The compose file sits next to it, so Compo
 |---|---|---|
 | `WHISPER_PROVIDER` | `sidecar` | Bot STT provider. Set `xai` to use xAI |
 | `WHISPER_SIDECAR_PROVIDER` | `local` | Sidecar backend: `local` or `openai-api` |
+| `WHISPER_API_URL` | `http://whisper-asr:5002` | Whisper sidecar used by the bot |
+| `PIPER_API_URL` | `http://piper-tts:5001` | Piper sidecar used by the bot |
 | `WHISPER_MODEL` | `base` | Local Whisper model |
 | `WHISPER_CPU_LIMIT` | `3` | CPU cores available to the Whisper sidecar |
 | `WHISPER_MEM_LIMIT` | `3g` | Memory limit for the Whisper sidecar |
@@ -56,7 +58,9 @@ Put every setting in the root `.env`. The compose file sits next to it, so Compo
 
 Docker refuses to start the sidecar when `WHISPER_CPU_LIMIT` exceeds the host's core count. Lower it on hosts with fewer than 3 cores. The sidecar sizes its PyTorch thread pool to the whole number of cores in that limit, with a minimum of one.
 
-The bot always reaches the sidecars over the internal network at `http://whisper-asr:5002`, `http://piper-tts:5001` and `http://omnivoice-tts:5003`. Values for these URLs in `.env` are ignored.
+Leave `WHISPER_API_URL` and `PIPER_API_URL` unset to use the bundled sidecars. A `localhost` value points at the bot container itself and breaks voice. `OMNIVOICE_API_URL` is fixed to `http://omnivoice-tts:5003`.
+
+All other settings in `.env` reach the bot unchanged, including `XAI_API_KEY`, `XAI_BASE_URL` and the chat fallback keys `ZHIPU_API_KEY`, `GEMINI_API_KEY` and `OPENAI_API_KEY`.
 
 ## Network exposure
 

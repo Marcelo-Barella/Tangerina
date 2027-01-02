@@ -100,6 +100,8 @@ def test_production_compose_defines_core_services():
     for service in ("tangerina-bot", "piper-tts", "whisper-asr"):
         assert re.search(rf"^  {service}:$", text, re.MULTILINE)
     assert "cpus: ${WHISPER_CPU_LIMIT:-" in text
+    assert "PIPER_API_URL: ${PIPER_API_URL:-http://piper-tts:5001}" in text
+    assert "WHISPER_API_URL: ${WHISPER_API_URL:-http://whisper-asr:5002}" in text
 
 
 def test_whisper_image_contains_imported_modules():
