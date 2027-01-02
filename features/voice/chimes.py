@@ -13,7 +13,11 @@ CHIME_RELEASE_MS = 40
 CHIME_SUSTAIN_END = 0.6
 CHIME_PEAK_DBFS = -14.0
 CHIME_DURATION_SEC = len(CHIME_FREQUENCIES) * CHIME_NOTE_MS / 1000
-CHIME_CAPTURE_GUARD_SEC = CHIME_DURATION_SEC + 0.2
+CHIME_CAPTURE_GUARD_SEC = CHIME_DURATION_SEC + 0.6
+CHIME_FRAME_BYTES = 3840
+ECHO_DECIMATION = 8
+ECHO_MIN_RMS = 100
+ECHO_TONE_RATIO = 0.5
 
 
 def _samples_for(milliseconds: int) -> int:
@@ -84,3 +88,25 @@ def play_chime(voice_client: Any, chime: bytes) -> bool:
         source.read = overlay.read
     overlay.start(chime)
     return True
+
+
+def _tone_ratio(samples: Sequence[int], frequency: float) -> float:
+    coefficient = 2 * math.cos(2 * math.pi * frequency * ECHO_DECIMATION / CHIME_SAMPLE_RATE)
+    previous, before_previous = 0.0, 0.0
+    for sample in samples:
+        previous, before_previous = sample + coefficient * previous - before_previous, previous
+    power = previous ** 2 + before_previous ** 2 - coefficient * previous * before_previous
+    energy = sum(sample * sample for sample in samples)
+    return 2 * power / (len(samples) * energy)
+
+
+def _is_chime_frame(frame: bytes) -> bool:
+    samples = struct.unpack(f'<{len(frame) // 2}h', frame)[::2 * ECHO_DECIMATION]
+    return any(_tone_ratio(samples, frequency) >= ECHO_TONE_RATIO for frequency in CHIME_FREQUENCIES)
+
+
+def is_chime_echo(pcm: bytes) -> bool:
+    frames = [pcm[start:start + CHIME_FRAME_BYTES] for start in range(0, len(pcm) - CHIME_FRAME_BYTES + 1, CHIME_FRAME_BYTES)]
+    audible = [frame for frame in frames if audioop.rms(frame, CHIME_SAMPLE_WIDTH) >= ECHO_MIN_RMS]
+    chime_frames = sum(_is_chime_frame(frame) for frame in audible)
+    return chime_frames * 2 > len(audible)

@@ -63,6 +63,7 @@ from features.voice.chimes import (
     CHIME_CAPTURE_GUARD_SEC,
     FALLING_CHIME,
     RISING_CHIME,
+    is_chime_echo,
     play_chime,
 )
 from features.voice.openai_whisper_api import (
@@ -141,6 +142,7 @@ class VoiceCommandSink(BaseSink):
         self._crypto_error_window_start = 0.0
         self._join_ready_task: Optional[asyncio.Task] = None
         self._chime_guard_until = 0.0
+        self._chime_overlap_users: Set[int] = set()
         self._end_chime_played: Set[int] = set()
         self._validate_provider_config()
 
@@ -191,10 +193,10 @@ class VoiceCommandSink(BaseSink):
             packet = getattr(data, 'packet', None)
             if packet is not None and getattr(packet, 'decrypted_data', None) == OPUS_SILENCE:
                 return
-            if time.monotonic() < self._chime_guard_until:
-                return
             pcm = self._extract_pcm(data)
             if pcm:
+                if time.monotonic() < self._chime_guard_until:
+                    self._chime_overlap_users.add(user.id)
                 if user.id not in self.audio_buffers:
                     self.audio_buffers[user.id] = deque(maxlen=AUDIO_BUFFER_MAXLEN)
                 self.audio_buffers[user.id].append(pcm)
@@ -318,10 +320,14 @@ class VoiceCommandSink(BaseSink):
             return
         audio_chunks = list(self.audio_buffers[member.id])
         self.audio_buffers[member.id].clear()
+        overlaps_chime = member.id in self._chime_overlap_users
+        self._chime_overlap_users.discard(member.id)
         if len(audio_chunks) < MIN_AUDIO_CHUNKS:
             return
         combined_pcm = b''.join(audio_chunks)
         if len(combined_pcm) < MIN_PCM_BYTES or not self._has_speech_energy(combined_pcm):
+            return
+        if overlaps_chime and is_chime_echo(combined_pcm):
             return
         self._play_end_of_utterance_chime(member.id)
         try:
@@ -342,10 +348,12 @@ class VoiceCommandSink(BaseSink):
                 text = await self._transcribe_audio(audio_data, whisper_prompt)
             text = filter_transcript(text, WHISPER_INITIAL_PROMPT)
             if not text:
+                self._end_chime_played.discard(member.id)
                 return
             logger.info(f"Transcribed from {member.display_name}: {text}")
             await self._route_speech(member, text)
         except Exception as e:
+            self._end_chime_played.discard(member.id)
             logger.error(f"Error processing speech from {member.display_name}: {e}")
 
     async def _route_speech(self, member: discord.Member, text: str) -> None:

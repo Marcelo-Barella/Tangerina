@@ -1,5 +1,7 @@
+import asyncio
 import io
 import math
+import random
 import struct
 from collections import deque
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,13 +10,13 @@ import discord
 import pytest
 
 from features.voice.chimes import (
-    CHIME_CAPTURE_GUARD_SEC,
     CHIME_FREQUENCIES,
     CHIME_NOTE_MS,
     CHIME_SAMPLE_RATE,
     FALLING_CHIME,
     RISING_CHIME,
     generate_chime,
+    is_chime_echo,
     play_chime,
 )
 from features.voice.voice_commands import VoiceCommandSink
@@ -25,6 +27,7 @@ pytestmark = pytest.mark.unit
 FRAME_BYTES = 3840
 NOTE_SAMPLES = CHIME_SAMPLE_RATE * CHIME_NOTE_MS // 1000
 SPEECH_CHUNK = b'\xff\x7f' * 1920
+NOISE_CHUNK = b''.join(struct.pack('<hh', value, value) for value in random.Random(0).choices(range(-8000, 8000), k=960))
 
 
 def _left_channel(pcm: bytes) -> tuple:
@@ -57,6 +60,11 @@ def _voice_client(music_sample: int = 0, frames: int = 40) -> MagicMock:
 
 def _read_all(source: discord.AudioSource) -> bytes:
     return b''.join(iter(source.read, b''))
+
+
+def _write_clip(sink: VoiceCommandSink, member: MagicMock, pcm: bytes) -> None:
+    for start in range(0, len(pcm), FRAME_BYTES):
+        sink.write(member, MagicMock(pcm=pcm[start:start + FRAME_BYTES]))
 
 
 def _fill_speech(sink: VoiceCommandSink, chunk_count: int = 20) -> None:
@@ -160,6 +168,17 @@ class TestChimePlayback:
         assert not hasattr(client.source, 'chime_overlay')
 
 
+class TestChimeEchoDetection:
+    @pytest.mark.parametrize('chime', [RISING_CHIME, FALLING_CHIME])
+    def test_detects_chime_echo(self, chime):
+        assert is_chime_echo(bytes(FRAME_BYTES * 3) + chime) is True
+
+    def test_ignores_other_audio(self):
+        assert is_chime_echo(NOISE_CHUNK * 20) is False
+        assert is_chime_echo(generate_chime((440.0, 600.0, 900.0))) is False
+        assert is_chime_echo(bytes(FRAME_BYTES * 10)) is False
+
+
 class TestChimeTriggers:
     async def test_wake_word_plays_rising_chime_once(self, sink, member):
         _fill_speech(sink)
@@ -188,17 +207,28 @@ class TestChimeTriggers:
 
     async def test_falling_chime_plays_once_per_listening_session(self, sink, member):
         await sink._route_speech(member, 'Tangerina')
-        sink._transcribe_audio = AsyncMock(return_value=None)
+        sink._transcribe_audio = AsyncMock(return_value='que horas sao')
         with patch('features.voice.voice_commands.play_chime') as played:
-            for _ in range(2):
-                _fill_speech(sink)
-                await sink.process_speech(member)
+            _fill_speech(sink)
+            first = asyncio.create_task(sink.process_speech(member))
+            await asyncio.sleep(0)
+            _fill_speech(sink)
+            await asyncio.gather(first, sink.process_speech(member))
             played.assert_called_once_with(sink._voice_client, FALLING_CHIME)
-            await sink._deactivate_listening_mode(member)
             await sink._route_speech(member, 'Tangerina')
             _fill_speech(sink)
             await sink.process_speech(member)
         assert [call.args[1] for call in played.call_args_list] == [FALLING_CHIME, RISING_CHIME, FALLING_CHIME]
+
+    @pytest.mark.parametrize('outcome', [None, RuntimeError('stt down')])
+    async def test_falling_chime_rearms_after_failed_transcription(self, sink, member, outcome):
+        await sink._route_speech(member, 'Tangerina')
+        sink._transcribe_audio = AsyncMock(side_effect=[outcome, 'que horas sao'])
+        with patch('features.voice.voice_commands.play_chime') as played:
+            for _ in range(2):
+                _fill_speech(sink)
+                await sink.process_speech(member)
+        assert [call.args[1] for call in played.call_args_list] == [FALLING_CHIME, FALLING_CHIME]
 
     async def test_no_falling_chime_outside_listening_or_for_noise(self, sink, member):
         sink._transcribe_audio = AsyncMock(return_value=None)
@@ -218,15 +248,24 @@ class TestChimeTriggers:
         assert output[:len(RISING_CHIME)] == RISING_CHIME
         assert not any(output[len(RISING_CHIME):])
 
-    async def test_chime_is_not_captured_as_speech(self, sink, member):
-        with patch('features.voice.voice_commands.time.monotonic', return_value=100.0):
-            await sink._route_speech(member, 'Tangerina')
-            for start in range(0, len(RISING_CHIME), FRAME_BYTES):
-                sink.write(member, MagicMock(pcm=RISING_CHIME[start:start + FRAME_BYTES]))
-        assert TEST_USER_ID not in sink.audio_buffers
-        with patch('features.voice.voice_commands.time.monotonic', return_value=100.0 + CHIME_CAPTURE_GUARD_SEC):
-            sink.write(member, MagicMock(pcm=SPEECH_CHUNK))
-        assert list(sink.audio_buffers[TEST_USER_ID]) == [SPEECH_CHUNK]
+    async def test_chime_echo_is_not_processed_as_speech(self, sink, member):
+        await sink._route_speech(member, 'Tangerina')
+        sink._transcribe_audio = AsyncMock(return_value=None)
+        _write_clip(sink, member, RISING_CHIME)
+        with patch('features.voice.voice_commands.play_chime') as played:
+            await sink.process_speech(member)
+        sink._transcribe_audio.assert_not_called()
+        played.assert_not_called()
+
+    @pytest.mark.parametrize('chunks_before_chime', [0, 5])
+    async def test_speech_during_chime_is_kept_intact(self, sink, member, chunks_before_chime):
+        sink._transcribe_audio = AsyncMock(return_value=None)
+        _write_clip(sink, member, NOISE_CHUNK * chunks_before_chime)
+        await sink._route_speech(member, 'Tangerina')
+        _write_clip(sink, member, NOISE_CHUNK * 20)
+        assert list(sink.audio_buffers[TEST_USER_ID]) == [NOISE_CHUNK] * (chunks_before_chime + 20)
+        await sink.process_speech(member)
+        sink._transcribe_audio.assert_called_once()
 
     async def test_playback_failure_does_not_break_listening(self, sink, member):
         with patch('features.voice.voice_commands.play_chime', side_effect=RuntimeError('boom')):
