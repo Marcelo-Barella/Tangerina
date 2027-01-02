@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 
+from chatbot.provider_errors import PROVIDER_WIDE_ERRORS, classify_error
 from chatbot.tool_response import derive_action_reply, resolve_tool_response
 from chatbot.voice_join import is_join_voice_request, text_claims_voice_join
 from features.voice_perf import record_error
@@ -350,6 +351,8 @@ def build_system_text(persona_context: str) -> str:
 
 
 class BaseChatbot(ABC):
+    single_attempt = False
+
     def __init__(self, api_key: str, bot_instance=None, music_bot_instance=None, memory_manager=None, web_search_service=None):
         self._initialize_client(api_key)
         self.persona_context = load_tangerina_persona()
@@ -367,6 +370,17 @@ class BaseChatbot(ABC):
     @abstractmethod
     async def _make_api_request(self, messages: List[Dict], max_tokens: int = 1000, tools: Optional[List] = None):
         pass
+
+    async def _request_completion(
+        self, messages: List[Dict], max_tokens: int, tools: Optional[List], executed: List[Dict[str, Any]]
+    ) -> Any:
+        return await self._make_api_request(messages, max_tokens=max_tokens, tools=tools)
+
+    def limit_to_single_attempt(self, timeout: float) -> None:
+        self.single_attempt = True
+
+    def _should_stop_model_search(self, error: Exception) -> bool:
+        return self.single_attempt and classify_error(error) in PROVIDER_WIDE_ERRORS
 
     @abstractmethod
     def _extract_tool_calls(self, choice) -> List[Any]:
@@ -763,11 +777,7 @@ class BaseChatbot(ABC):
         while iteration < max_iterations:
             iteration += 1
             try:
-                response = await self._make_api_request(
-                    messages,
-                    max_tokens=1000,
-                    tools=self._tools_schema
-                )
+                response = await self._request_completion(messages, 1000, self._tools_schema, tool_calls_executed)
 
                 choices = response.choices if hasattr(response, "choices") else []
                 if not choices:
@@ -960,7 +970,7 @@ class BaseChatbot(ABC):
         messages = self._build_messages(message, context)
 
         try:
-            response = await self._make_api_request(messages, max_tokens=600)
+            response = await self._request_completion(messages, 600, None, [])
             content = self._extract_content(response)
             if not content:
                 record_error("empty_response")

@@ -11,8 +11,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Union
 
+from features.voice.openai_whisper_api import SIDECAR_OPENAI_API, WHISPER_API_MODEL, whisper_sidecar_provider
+
 LOG_PREFIX = "[voice-perf]"
 UTTERANCE_ID_HEADER = "X-Utterance-Id"
+SIDECAR_MODEL_HEADER = "X-Voice-Model"
 MISSING_VALUE = "none"
 REDACTED_VALUE = "redacted"
 MAX_VALUE_LENGTH = 64
@@ -200,23 +203,47 @@ def voice_stage(stage: str, provider: str, model: Optional[str] = None, **fields
         perf.finish()
 
 
+def record_provider_fallback(provider: str, model: Optional[str], reason: str) -> None:
+    perf = _active_stage.get()
+    if perf:
+        perf.provider = provider
+        perf.model = model
+        perf.mark_fallback(reason)
+
+
 def record_error(error: Union[BaseException, str]) -> None:
     perf = _active_stage.get()
     if perf:
         perf.fail(error)
 
 
-def record_model_fallback(model: str) -> None:
+def record_model(model: str, fallback: bool) -> None:
     perf = _active_stage.get()
     if perf:
         perf.model = model
-        perf.mark_fallback("model_error")
+        if fallback:
+            perf.mark_fallback("model_error")
+
+
+def sidecar_model_header(model: str) -> str:
+    return _format_value(model)
+
+
+def apply_sidecar_model(perf: Optional[VoiceStage], headers: Any) -> None:
+    if not perf:
+        return
+    model = headers.get(SIDECAR_MODEL_HEADER)
+    if isinstance(model, str) and model:
+        perf.model = model
+
+
+def record_sidecar_model(headers: Any) -> None:
+    apply_sidecar_model(_active_stage.get(), headers)
 
 
 def whisper_sidecar_model() -> str:
-    forced_local = (os.getenv("WHISPER_PROVIDER") or "").strip().lower() in ("xai", "grok")
-    if (os.getenv("OPENAI_API_KEY") or "").strip() and not forced_local:
-        return "whisper-1"
+    if whisper_sidecar_provider() == SIDECAR_OPENAI_API:
+        return WHISPER_API_MODEL
     return os.getenv("WHISPER_MODEL", "base")
 
 

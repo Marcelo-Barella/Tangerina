@@ -1,20 +1,27 @@
-version: '3.8'
+name: tangerina-test
+
+x-test-service: &test-service
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    target: test
+  image: tangerina-test
+  volumes:
+    - ../tests:/app/tests
+    - ../deploy:/app/deploy:ro
+    - ../scripts:/app/scripts:ro
+    - ../docker-compose.prod.yaml:/app/docker-compose.prod.yaml:ro
+    - ../test.sh:/app/test.sh:ro
+    - ../Makefile:/app/Makefile:ro
+    - ../htmlcov:/app/htmlcov
 
 services:
   tangerina-test:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.test
-    container_name: tangerina-test
+    <<: *test-service
     environment:
       - PYTHONPATH=/app
       - DISCORD_TOKEN=test_token_not_used
       - ZHIPUAI_API_KEY=test_key_not_used
-    volumes:
-      - ../tests:/app/tests
-      - ../htmlcov:/app/htmlcov
-    networks:
-      - tangerina-test-network
     command: >
       pytest tests/
       -v
@@ -27,56 +34,31 @@ services:
       --cov-fail-under=70
 
   tangerina-test-unit:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.test
-    container_name: tangerina-test-unit
+    <<: *test-service
     environment:
       - PYTHONPATH=/app
-    volumes:
-      - ../tests:/app/tests
-    networks:
-      - tangerina-test-network
     command: pytest tests/unit/ -v -m unit
-    profiles:
-      - unit
 
   tangerina-test-integration:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.test
-    container_name: tangerina-test-integration
+    <<: *test-service
     environment:
       - PYTHONPATH=/app
       - DISCORD_TOKEN=test_token_not_used
       - ZHIPUAI_API_KEY=test_key_not_used
-    volumes:
-      - ../tests:/app/tests
-    networks:
-      - tangerina-test-network
     command: pytest tests/integration/ -v -m integration
-    profiles:
-      - integration
 
   tangerina-test-watch:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.test
-    container_name: tangerina-test-watch
+    <<: *test-service
     environment:
       - PYTHONPATH=/app
     volumes:
       - ../tests:/app/tests
+      - ../deploy:/app/deploy:ro
+      - ../scripts:/app/scripts:ro
+      - ../docker-compose.prod.yaml:/app/docker-compose.prod.yaml:ro
+      - ../test.sh:/app/test.sh:ro
+      - ../Makefile:/app/Makefile:ro
       - ../chatbot:/app/chatbot
       - ../features:/app/features
       - ../flask_routes.py:/app/flask_routes.py
-    networks:
-      - tangerina-test-network
     command: pytest tests/ -v --cov=chatbot --cov=features --cov=flask_routes -f
-    profiles:
-      - watch
-
-networks:
-  tangerina-test-network:
-    driver: bridge
-    name: tangerina-test-network

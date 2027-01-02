@@ -6,7 +6,7 @@ from google import genai
 from google.genai import types
 from chatbot.model_helper import BaseChatbot
 from chatbot.model_helper import _normalize_integer_ids
-from features.voice_perf import record_model_fallback
+from features.voice_perf import record_model
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +253,17 @@ class GeminiChatbot(BaseChatbot):
         super().__init__(api_key, bot_instance, music_bot_instance, memory_manager, web_search_service)
     
     def _initialize_client(self, api_key: str):
+        self.api_key = api_key
         self.client = genai.Client(api_key=api_key)
+
+    def limit_to_single_attempt(self, timeout: float) -> None:
+        super().limit_to_single_attempt(timeout)
+        self.client = genai.Client(
+            api_key=self.api_key,
+            http_options=types.HttpOptions(
+                timeout=int(timeout * 1000), retry_options=types.HttpRetryOptions(attempts=1)
+            ),
+        )
     
     def _get_models_to_try(self) -> List[str]:
         return ['gemini-2.5-flash-lite', 'gemini-2.0-flash-exp']
@@ -293,11 +303,13 @@ class GeminiChatbot(BaseChatbot):
                 )
                 if model_name != models_to_try[0]:
                     logger.info(f"Using fallback model {model_name} instead of {models_to_try[0]}")
-                    record_model_fallback(model_name)
+                record_model(model_name, fallback=model_name != models_to_try[0])
                 return response
             except Exception as api_error:
                 errors_by_model.append(f"{model_name}: {api_error}")
                 last_error = api_error
+                if self._should_stop_model_search(api_error):
+                    break
                 continue
         
         all_errors = "; ".join(errors_by_model)

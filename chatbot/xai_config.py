@@ -4,6 +4,15 @@ from typing import Any, Optional
 
 import requests
 
+from chatbot.provider_errors import (
+    CONNECTION_ERROR,
+    INVALID_REQUEST,
+    INVALID_RESPONSE,
+    TIMEOUT,
+    ProviderError,
+    classify_status,
+)
+
 XAI_PROVIDER = "xai"
 XAI_PROVIDER_ALIASES = frozenset({XAI_PROVIDER, "grok"})
 DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1"
@@ -49,11 +58,27 @@ def post_xai(path: str, api_key: str, timeout: float, **payload: Any) -> request
             **payload,
         )
     except requests.exceptions.RequestException as error:
-        raise RuntimeError(f"xAI /{path} request failed: {type(error).__name__}") from None
+        raise ProviderError(
+            _transport_reason(error), f"xAI /{path} request failed: {type(error).__name__}"
+        ) from None
     if response.status_code != 200:
-        detail = response.text.replace(api_key, "***")[:ERROR_DETAIL_LIMIT]
-        raise RuntimeError(f"xAI /{path} error: HTTP {response.status_code} - {detail}")
+        body = response.text.replace(api_key, "***")
+        raise ProviderError(
+            classify_status(response.status_code, body),
+            f"xAI /{path} error: HTTP {response.status_code} - {body[:ERROR_DETAIL_LIMIT]}",
+            response.status_code,
+        )
     return response
+
+
+def _transport_reason(error: requests.exceptions.RequestException) -> str:
+    if isinstance(error, requests.exceptions.Timeout):
+        return TIMEOUT
+    if isinstance(error, (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        return CONNECTION_ERROR
+    if isinstance(error, requests.exceptions.ContentDecodingError):
+        return INVALID_RESPONSE
+    return INVALID_REQUEST
 
 
 def post_xai_json(path: str, api_key: str, timeout: float, **payload: Any) -> dict:
@@ -61,9 +86,9 @@ def post_xai_json(path: str, api_key: str, timeout: float, **payload: Any) -> di
     try:
         body = response.json()
     except ValueError:
-        raise RuntimeError(f"xAI /{path} returned invalid JSON") from None
+        raise ProviderError(INVALID_RESPONSE, f"xAI /{path} returned invalid JSON") from None
     if not isinstance(body, dict):
-        raise RuntimeError(f"xAI /{path} returned an unexpected response")
+        raise ProviderError(INVALID_RESPONSE, f"xAI /{path} returned an unexpected response")
     return body
 
 

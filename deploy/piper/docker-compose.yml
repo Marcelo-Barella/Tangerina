@@ -11,7 +11,7 @@ services:
       - PIPER_BIN=/usr/local/bin/piper
       - PIPER_MODEL_PATH=${PIPER_MODEL_PATH:-/app/models/pt_BR-faber-medium.onnx}
     ports:
-      - "5001:5001"
+      - "${TANGERINA_BIND_ADDRESS:-127.0.0.1}:5001:5001"
     volumes:
       - ./models:/app/models
     networks:

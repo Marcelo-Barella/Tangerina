@@ -39,8 +39,8 @@ flowchart LR
 
 **Fluxo de voz:**
 
-1. O áudio do Discord é descriptografado (DAVE), decodificado e acumulado por usuário.
-2. Quando o usuário para de falar, o trecho é convertido em WAV mono e transcrito pelo provedor de STT.
+1. O áudio do Discord é descriptografado (DAVE) e decodificado. A fala de cada usuário é detectada pela energia do áudio e capturada por inteiro.
+2. Após 0,7 s de silêncio, a fala é convertida em WAV mono e transcrita pelo provedor de STT.
 3. A palavra de ativação "tangerina" é procurada na transcrição, com tolerância a erros de grafia.
 4. Comandos de música são executados diretamente. No modo de escuta, a pergunta vai para o chatbot.
 5. A resposta é enviada por texto e falada no canal pelo provedor de TTS.
@@ -55,6 +55,8 @@ Tangerina/
 │   ├── model_helper.py     # Base comum dos chatbots e chamada de ferramentas
 │   ├── xai_integration.py
 │   ├── xai_config.py       # Configuração e cliente HTTP da xAI
+│   ├── chat_fallback.py    # Troca de provedor quando o chat falha
+│   ├── provider_errors.py  # Classificação de erros dos provedores
 │   ├── zhipu_integration.py
 │   ├── openai_integration.py
 │   ├── gemini_integration.py
@@ -65,6 +67,7 @@ Tangerina/
 │   ├── tts/                # Síntese de voz e reprodução
 │   ├── voice/              # Captura, DAVE, transcrição, palavra de ativação e avisos sonoros
 │   └── voice_perf.py       # Logs de desempenho de voz
+├── docker-compose.prod.yaml # Stack de produção
 ├── deploy/                 # Dockerfiles, arquivos compose e sidecars
 │   ├── docker-compose.yaml
 │   ├── Dockerfile
@@ -75,6 +78,7 @@ Tangerina/
 ├── docs/                   # Documentação complementar
 ├── scripts/                # Teste de fumaça de voz
 ├── tests/                  # Testes automatizados
+├── requirements-local-embeddings.txt # Dependências opcionais de embeddings locais
 ├── AGENTS.md               # Guia para agentes de código
 └── test.sh                 # Execução dos testes em Docker
 ```
@@ -83,7 +87,7 @@ Tangerina/
 
 - Python 3.10 a 3.12 (a imagem Docker usa 3.11)
 - FFmpeg no `PATH`, para reprodução de áudio
-- Docker e Docker Compose, para deploy e para `./test.sh`
+- Docker e Docker Compose 2.24 ou superior, para deploy e para `./test.sh`
 - Conta Discord com permissões para criar bots
 - Token de bot do Discord
 
@@ -103,6 +107,8 @@ python -m venv .venv
 ```bash
 pip install -r requirements.txt
 ```
+
+Para usar memória com embeddings locais, instale também `pip install -r requirements-local-embeddings.txt`.
 
 ## Configuração do Bot Discord
 
@@ -150,9 +156,10 @@ Cada etapa é escolhida de forma independente:
 | Etapa | Variável | Opções | Padrão |
 |-------|----------|--------|--------|
 | Chat | `MODEL_PROVIDER` | `xai`, `zhipu`, `openai`, `gemini` | `zhipu` |
-| Transcrição (STT) | `WHISPER_PROVIDER` | `xai`, `openai-api`, `openai`, `sidecar`, `zhipu` | `openai-api` se `OPENAI_API_KEY` estiver definida, senão `sidecar` |
+| Transcrição (STT) | `WHISPER_PROVIDER` | `xai`, `openai-api`, `openai`, `sidecar`, `zhipu` | `sidecar` em produção. Fora dela, `openai-api` se `OPENAI_API_KEY` estiver definida, senão `sidecar` |
 | Síntese de voz (TTS) | `TTS_PROVIDER` | `xai`, `piper`, `elevenlabs`, `omnivoice` | `elevenlabs` |
-| Embeddings | `EMBEDDING_PROVIDER` | `sentence_transformers`, `openai` | `sentence_transformers` |
+| Sidecar Whisper | `WHISPER_SIDECAR_PROVIDER` | `local`, `openai-api` | `local` |
+| Embeddings | `EMBEDDING_PROVIDER` | `sentence_transformers`, `openai` | `sentence_transformers` (exige dependências opcionais) |
 
 As respostas faladas no modo de escuta e o aviso ao entrar no canal só funcionam com `TTS_PROVIDER=xai` ou `piper`.
 
@@ -174,13 +181,18 @@ Uma única chave atende chat, transcrição e síntese de voz. Os três seletore
 
 A transcrição da xAI também usa `WHISPER_LANGUAGE` e `WHISPER_TRANSCRIPTION_TIMEOUT`.
 
-**Fallback sem chave:** se a xAI estiver selecionada e `XAI_API_KEY` estiver ausente, vazia ou com valor de exemplo, o bot registra um aviso na inicialização e usa:
+**Fallback:** o bot recorre a outros provedores em dois casos:
 
-- Transcrição: sidecar Whisper local
-- Síntese de voz: Piper (no Docker, exige `PIPER_API_URL`)
-- Chat: o primeiro provedor com chave na ordem zhipu, gemini, openai. Sem nenhum, o bot responde que falta configurar uma chave de API
+- **Sem chave:** se a xAI estiver selecionada e `XAI_API_KEY` estiver ausente, vazia ou com valor de exemplo, o bot troca de provedor na inicialização.
+- **Falha durante o uso:** se uma chamada à xAI falhar (timeout, limite de requisições, créditos esgotados, erro de autenticação etc.), apenas aquele pedido vai para o provedor alternativo. O pedido seguinte tenta a xAI de novo.
 
-Com uma chave configurada, erros da API durante o uso não acionam outro provedor.
+| Etapa | Provedor alternativo | Requisito |
+|-------|----------------------|-----------|
+| Transcrição | Sidecar Whisper | `whisper-asr` em execução |
+| Síntese de voz | Piper | `piper-tts` em execução e `PIPER_API_URL` (já definido em produção) |
+| Chat | zhipu, gemini e openai, nessa ordem | Chave válida de pelo menos um deles |
+
+No chat, o provedor alternativo continua o mesmo pedido sem repetir ações já executadas. Sem chave da xAI e sem outro provedor, o bot responde que falta configurar uma chave de API. O motivo de cada troca aparece em `fallback_reason` nos logs `[voice-perf]` ([docs/voice-perf.md](docs/voice-perf.md)).
 
 ### ZhipuAI GLM (padrão para chat)
 
@@ -194,7 +206,7 @@ Com uma chave configurada, erros da API durante o uso não acionam outro provedo
 
 **Modelos utilizados:** GLM-4 Plus (padrão), com fallback para GLM-4 Flash, GLM-3 Turbo e GLM-4.
 
-A mesma chave atende a transcrição com `WHISPER_PROVIDER=zhipu` (modelo `glm-asr-2512`). Um valor desconhecido em `WHISPER_PROVIDER` também usa esse provedor.
+A mesma chave atende a transcrição com `WHISPER_PROVIDER=zhipu` (modelo `glm-asr-2512`). Falas com mais de 30 s são divididas em partes. Um valor desconhecido em `WHISPER_PROVIDER` também usa esse provedor.
 
 ### OpenAI
 
@@ -209,7 +221,7 @@ A mesma chave atende a transcrição com `WHISPER_PROVIDER=zhipu` (modelo `glm-a
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
-| `OPENAI_API_KEY` | — | Chave usada no chat, na transcrição e nos embeddings |
+| `OPENAI_API_KEY` | — | Chave usada no chat, na transcrição com `openai-api` e nos embeddings |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Modelo de chat |
 | `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Modelo de embeddings com `EMBEDDING_PROVIDER=openai` |
 
@@ -235,18 +247,18 @@ Há três formas de usar o Whisper:
 - `WHISPER_PROVIDER=openai-api`: API da OpenAI (`whisper-1`), chamada direto pelo bot.
 - `WHISPER_PROVIDER=openai`: Whisper `medium` dentro do processo do bot. Exige o pacote `openai-whisper`, que não está em `requirements.txt`.
 
-Para subir o sidecar, depois de iniciar o compose principal (que cria a rede `tangerina-network`):
+O sidecar `whisper-asr` sobe junto com o stack de produção. Para executá-lo separadamente, depois de criar a rede `tangerina-network`:
 
 ```bash
-cd deploy/whisper
-docker compose up -d --build
+docker compose -f deploy/whisper/docker-compose.yml up -d --build
 curl http://localhost:5002/health
 ```
 
-O sidecar usa a API da OpenAI quando `OPENAI_API_KEY` está definida, exceto com `WHISPER_PROVIDER=xai` ou `grok`. Nos demais casos usa o Whisper local. O campo `provider` em `/health` mostra qual está ativo.
+Por padrão o sidecar usa o Whisper local, mesmo com `OPENAI_API_KEY` definida. Para usar a API da OpenAI, defina `WHISPER_SIDECAR_PROVIDER=openai-api`. O campo `provider` em `/health` mostra qual está ativo.
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
+| `WHISPER_SIDECAR_PROVIDER` | `local` | Backend do sidecar: `local` ou `openai-api` (exige `OPENAI_API_KEY`). Um valor inválido impede o sidecar de iniciar |
 | `WHISPER_API_URL` | `http://whisper-asr:5002` | URL do sidecar. Fora do Docker, use `http://localhost:5002` |
 | `WHISPER_LANGUAGE` | `pt` | Idioma da transcrição |
 | `WHISPER_TRANSCRIPTION_TIMEOUT` | `30` | Timeout em segundos |
@@ -256,21 +268,17 @@ O sidecar usa a API da OpenAI quando `OPENAI_API_KEY` está definida, exceto com
 | `WHISPER_SHORT_CLIP_MAX_SEC` | `2.5` | Limite do prompt curto |
 | `WHISPER_LONG_CLIP_MIN_SEC` | `4.0` | Início do prompt completo |
 | `WHISPER_PROMPT_OVERLAP_REJECT` | `0.55` | Limiar para descartar transcrições parecidas com o prompt |
+| `WHISPER_CPU_LIMIT` | `3` | Núcleos de CPU disponíveis para o sidecar em produção. Reduza em máquinas com menos de 3 núcleos |
 | `WHISPER_MEM_LIMIT` | `3g` | Limite de memória do container |
 | `WHISPER_MEM_RESERVATION` | `2g` | Reserva de memória do container |
 
-`WHISPER_MODEL`, `WHISPER_LANGUAGE`, `WHISPER_MEM_LIMIT` e `WHISPER_MEM_RESERVATION` do sidecar devem ser passados no comando ou com `--env-file`, porque o compose do sidecar sobrescreve o `.env` da raiz:
-
-```bash
-WHISPER_MODEL=small docker compose -f deploy/whisper/docker-compose.yml up -d
-```
+Com `docker-compose.prod.yaml`, todas essas variáveis vêm do `.env` da raiz. Ao usar `deploy/whisper/docker-compose.yml` diretamente, passe `--env-file .env` para que `WHISPER_MODEL`, `WHISPER_LANGUAGE` e os limites de memória sejam lidos.
 
 Para usar `WHISPER_PROVIDER=openai` no Docker, construa a imagem com o build arg:
 
 ```bash
-cd deploy
-docker compose build --build-arg WHISPER_PROVIDER=openai tangerina-bot
-docker compose up -d tangerina-bot
+docker compose -f docker-compose.prod.yaml build --build-arg WHISPER_PROVIDER=openai tangerina-bot
+docker compose -f docker-compose.prod.yaml up -d tangerina-bot
 ```
 
 ### Piper TTS
@@ -281,20 +289,18 @@ TTS local e gratuito, sem chave de API.
 
 ```env
 TTS_PROVIDER=piper
-PIPER_API_URL=http://piper-tts:5001
 ```
 
 ```bash
-cd deploy
-docker compose up -d --build piper-tts tangerina-bot
+docker compose -f docker-compose.prod.yaml up -d --build piper-tts tangerina-bot
 curl http://localhost:5001/health
 ```
 
-A imagem do bot não inclui o Piper, então `PIPER_API_URL` é obrigatório no Docker. O sidecar baixa a voz `pt_BR-faber-medium` na primeira execução.
+`docker-compose.prod.yaml` já define `PIPER_API_URL=http://piper-tts:5001`. Ao usar `deploy/docker-compose.yaml` diretamente, defina essa variável no `.env`, porque a imagem do bot não inclui o Piper. O sidecar baixa a voz `pt_BR-faber-medium` na primeira execução.
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
-| `PIPER_API_URL` | — | URL do sidecar. Vazio usa o executável local |
+| `PIPER_API_URL` | — | URL do sidecar. Vazio, fora de produção, usa o executável local |
 | `PIPER_MODEL_PATH` | `pt_BR-faber-medium.onnx` | Caminho do modelo de voz |
 | `PIPER_BIN` | detecção automática | Executável do Piper no modo local |
 
@@ -329,9 +335,8 @@ OmniVoice é um TTS local multilíngue (600+ idiomas) com design de voz fixo. Re
 #### Sidecar Docker
 
 ```bash
-cd deploy
-docker compose up -d omnivoice-tts
-docker compose logs -f omnivoice-tts
+docker compose -f docker-compose.prod.yaml --profile omnivoice up -d omnivoice-tts
+docker compose -f docker-compose.prod.yaml logs -f omnivoice-tts
 ```
 
 Aguarde o health check em `http://localhost:5003/health` (primeira execução baixa o modelo e quantiza para INT8).
@@ -353,7 +358,7 @@ OMNIVOICE_TIMEOUT=90
 | `OMNIVOICE_INSTRUCT` | `female, portuguese accent` | Voz fixa (voice design), lida pelo sidecar |
 | `OMNIVOICE_PRECISION` | `int8` | `int8` (6 GB VRAM), `int4` ou `fp16` (8 GB+), lida pelo sidecar |
 
-As variáveis do sidecar são passadas no comando do compose, por exemplo `OMNIVOICE_PRECISION=fp16 docker compose up -d omnivoice-tts`.
+Com `docker-compose.prod.yaml`, as variáveis do sidecar também vêm do `.env` da raiz.
 
 #### Teste rápido do sidecar
 
@@ -398,6 +403,7 @@ As variáveis de cada provedor estão na seção [Provedores](#provedores). As d
 |----------|--------|-----------|
 | `DISCORD_BOT_TOKEN` | — | Token do bot do Discord (obrigatório) |
 | `LOG_LEVEL` | `INFO` | Nível de log |
+| `TANGERINA_BIND_ADDRESS` | `127.0.0.1` | Endereço do host em que o Docker publica as portas |
 | `SPOTIFY_CLIENT_ID` | — | Client ID do Spotify Developer App |
 | `SPOTIFY_CLIENT_SECRET` | — | Client Secret do Spotify Developer App |
 | `TAVILY_API_KEY` | — | Chave da API Tavily para busca na web |
@@ -407,6 +413,7 @@ As variáveis de cada provedor estão na seção [Provedores](#provedores). As d
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
+| `VOICE_END_SILENCE_SEC` | `0.7` | Silêncio em segundos que encerra uma fala. Valores maiores toleram pausas mais longas, mas atrasam a resposta |
 | `VOICE_JOIN_READY_PHRASE` | `Tangerina pronta.` | Frase falada ao entrar no canal. Vazio desativa |
 | `VOICE_STT_WARMUP_SEC` | `1.5` | Segundos ignorando áudio após entrar no canal |
 | `VOICE_RECONNECT_DEBOUNCE_SEC` | `10` | Intervalo mínimo entre reconexões de voz |
@@ -422,11 +429,19 @@ As variáveis de cada provedor estão na seção [Provedores](#provedores). As d
 | `CHROMADB_COLLECTION_NAME` | `tangerina_memory` | Nome da coleção |
 | `EMBEDDING_PROVIDER` | `sentence_transformers` | `sentence_transformers` ou `openai` |
 | `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Modelo de embedding OpenAI |
+| `INSTALL_LOCAL_EMBEDDINGS` | `false` | Build arg do Docker. `true` inclui as dependências de embeddings locais na imagem do bot |
 | `SENTENCE_TRANSFORMER_MODEL` | `all-MiniLM-L6-v2` | Modelo SentenceTransformer |
 | `MAX_RETRIEVAL_RESULTS` | `10` | Número máximo de memórias a recuperar |
 | `MEMORY_SIMILARITY_THRESHOLD` | `0.3` | Limiar de similaridade (limitado a `0.4`) |
 | `MEMORY_RETENTION_DAYS` | `30` | Dias de retenção de memórias |
 | `RECENT_MEMORY_BUFFER_SIZE` | `3` | Interações recentes mantidas em memória |
+
+O ChromaDB vem sempre instalado. Os embeddings locais (`sentence_transformers`) são opcionais:
+
+- Docker: defina `INSTALL_LOCAL_EMBEDDINGS=true` no `.env` e reconstrua com `docker compose -f docker-compose.prod.yaml up -d --build tangerina-bot`. A imagem passa de cerca de 1,5 GB para cerca de 3 GB.
+- Local: `pip install -r requirements-local-embeddings.txt`
+
+Sem essas dependências, o bot inicia com a memória desativada e registra um erro. Com `EMBEDDING_PROVIDER=openai`, mantenha `false`.
 
 ## Uso
 
@@ -512,7 +527,7 @@ O modo de escuta é ativado ao dizer apenas "tangerina":
 
 3. Quando você termina de falar, o bot toca um aviso sonoro descendente, restaura o volume e envia a pergunta ao chatbot. A resposta sai por texto e por voz.
 
-4. Após 5 segundos sem interação, o volume é restaurado e o modo de escuta é desativado, sem aviso sonoro.
+4. Após 5 segundos sem interação (o bot espera se você já estiver falando), o volume é restaurado e o modo de escuta é desativado, sem aviso sonoro.
 
 **Nota:** O modo de escuta requer que haja música tocando e que o volume possa ser ajustado.
 
@@ -542,18 +557,17 @@ Para conversar com o chatbot, diga "tangerina", espere o aviso sonoro e então f
 
 ### Notas
 
-- O bot processa comandos quando você para de falar
+- O bot captura a fala inteira e a processa quando você para de falar. Áudio contínuo por mais de 60 s é dividido em um ponto silencioso
 - As confirmações dos comandos de música são enviadas no primeiro canal de texto disponível
 - Múltiplos usuários podem usar comandos de voz no mesmo canal. As transcrições são feitas uma por vez
 
 ### Logs de Desempenho de Voz
 
-Cada etapa de voz grava uma linha `[voice-perf]` com provedor, modelo, latência, fallback e erro. As etapas de um mesmo pedido compartilham o `utterance_id`. Detalhes em [docs/voice-perf.md](docs/voice-perf.md).
+Cada etapa de voz grava uma linha `[voice-perf]` com provedor, modelo, latência, fallback e erro. As etapas de um mesmo pedido compartilham o `utterance_id`. O campo `model` mostra o modelo que de fato atendeu o pedido, informado pelos sidecars Whisper e Piper no cabeçalho `X-Voice-Model`. Detalhes em [docs/voice-perf.md](docs/voice-perf.md).
 
 ```bash
-cd deploy
-docker compose logs -f tangerina-bot | grep '\[voice-perf\]'
-docker compose logs tangerina-bot | grep '\[voice-perf\]' | grep 'ok=false'
+docker compose -f docker-compose.prod.yaml logs -f tangerina-bot | grep '\[voice-perf\]'
+docker compose -f docker-compose.prod.yaml logs tangerina-bot | grep '\[voice-perf\]' | grep 'ok=false'
 ```
 
 ## Arquivo de Persona
@@ -578,56 +592,49 @@ Se o arquivo não for encontrado, o bot utilizará uma persona padrão embutida 
 
 | Arquivo | Uso |
 |---------|-----|
-| `deploy/docker-compose.yaml` | Stack principal: bot, Piper, OmniVoice, visualizador do ChromaDB e serviços de teste |
-| `deploy/whisper/docker-compose.yml` | Sidecar Whisper. Usa a rede `tangerina-network` criada pelo stack principal |
-| `deploy/docker-compose.test.yml` | Stack de testes avulso e legado. Prefira `./test.sh` |
-| `deploy/piper/docker-compose.yml`, `deploy/omnivoice/docker-compose.yml` | Variantes avulsas cujo contexto de build não corresponde aos Dockerfiles. Use o stack principal |
+| `docker-compose.prod.yaml` | Stack de produção (recomendado), no projeto `tangerina` |
+| `deploy/docker-compose.yaml` | Definições base do bot, Piper, OmniVoice e visualizador do ChromaDB |
+| `deploy/whisper/docker-compose.yml` | Definição base do sidecar Whisper. Sozinho, exige a rede `tangerina-network` |
+| `deploy/docker-compose.test.yml` | Stack de testes isolado, usado por `./test.sh` |
+| `deploy/piper/docker-compose.yml`, `deploy/omnivoice/docker-compose.yml` | Variantes avulsas cujo contexto de build não corresponde aos Dockerfiles. Use os arquivos acima |
 
 ### Serviços
 
-| Serviço | Porta | Função | Health check |
-|---------|-------|--------|--------------|
-| `tangerina-bot` | 5000 | Bot do Discord e API REST | `/health` |
-| `piper-tts` | 5001 | Síntese de voz local | `/health` |
-| `whisper-asr` | 5002 | Transcrição (compose separado) | `/health` |
-| `omnivoice-tts` | 5003 | Síntese de voz OmniVoice, GPU NVIDIA opcional | `/health` |
-| `chromadb-viz` | 8501 | Visualizador da memória ChromaDB | `/_stcore/health` |
+| Serviço | Porta | Função | Em produção | Health check |
+|---------|-------|--------|-------------|--------------|
+| `tangerina-bot` | 5000 | Bot do Discord e API REST | Sempre | `/health` |
+| `piper-tts` | 5001 | Síntese de voz local | Sempre | `/health` |
+| `whisper-asr` | 5002 | Transcrição | Sempre | `/health` |
+| `omnivoice-tts` | 5003 | Síntese de voz OmniVoice, GPU NVIDIA opcional | `--profile omnivoice` | `/health` |
+| `chromadb-viz` | 8501 | Visualizador da memória ChromaDB | `--profile chromadb-viz` | `/_stcore/health` |
 
-Nenhum desses serviços tem autenticação e as portas são publicadas em todas as interfaces. Bloqueie-as no firewall ou publique apenas em `127.0.0.1`.
+Piper e Whisper ficam ativos mesmo com a xAI selecionada, para servir de fallback.
+
+As portas são publicadas apenas em `127.0.0.1`. Como os serviços não têm autenticação, mantenha esse padrão em servidores expostos à internet e use um túnel SSH para acesso remoto (`ssh -L 5000:127.0.0.1:5000 usuario@host`). `TANGERINA_BIND_ADDRESS` altera esse endereço.
 
 ### Pré-requisitos
 
-1. Docker e Docker Compose instalados
+1. Docker e Docker Compose 2.24 ou superior
 2. Arquivo `.env` configurado na raiz do projeto
 3. Arquivo `tangerina_persona.txt` na raiz do projeto
 
 ### Iniciar
 
-Inicie apenas os serviços que os provedores escolhidos usam:
+Execute na raiz do projeto. O guia completo está em [docs/production-deploy.md](docs/production-deploy.md).
 
 ```bash
-cd deploy
-
-# Somente provedores na nuvem (ex.: xAI)
-docker compose up -d --build tangerina-bot
-
-# Com Piper e Whisper locais
-docker compose up -d --build tangerina-bot piper-tts
-docker compose -f whisper/docker-compose.yml up -d --build
+docker compose -f docker-compose.prod.yaml config --quiet
+docker compose -f docker-compose.prod.yaml up -d --build --wait
 ```
 
-`docker compose up -d` sem nomes de serviço também inicia `omnivoice-tts` e `chromadb-viz`.
-
-Em um servidor onde o stack já roda, confira `docker compose ls` e reutilize o mesmo nome de projeto e os mesmos arquivos compose.
+Para dispensar o `-f`, adicione `COMPOSE_FILE=docker-compose.prod.yaml` ao `.env`. Evite `docker compose config` sem `--quiet`, pois ele imprime os segredos do `.env`.
 
 ### Verificar Status
 
 ```bash
-cd deploy
-docker compose ps
-docker compose logs -f tangerina-bot
-docker compose -f whisper/docker-compose.yml logs -f whisper-asr
-curl http://localhost:5000/health
+docker compose -f docker-compose.prod.yaml ps
+docker compose -f docker-compose.prod.yaml logs -f tangerina-bot piper-tts whisper-asr
+curl http://127.0.0.1:5000/health
 ```
 
 ### Atualizar e Reconstruir Serviços
@@ -636,8 +643,8 @@ O código fica dentro das imagens. Depois de atualizar o repositório, reconstru
 
 | Arquivos alterados | Serviço a reconstruir |
 |--------------------|-----------------------|
-| `app.py`, `flask_routes.py`, `chatbot/`, `features/`, `requirements*.txt`, `deploy/Dockerfile` | `tangerina-bot` |
-| `features/voice_perf.py`, `features/voice/whisper_stt.py`, `features/voice/openai_whisper_api.py`, `features/__init__.py`, `features/voice/__init__.py` | `tangerina-bot` e `whisper-asr` |
+| `app.py`, `flask_routes.py`, `chatbot/`, `requirements.txt`, `requirements-local-embeddings.txt`, `deploy/Dockerfile`, `INSTALL_LOCAL_EMBEDDINGS` | `tangerina-bot` |
+| `features/`, `deploy/install-cpu-torch.sh` | `tangerina-bot` e `whisper-asr` |
 | `deploy/whisper/` | `whisper-asr` |
 | `deploy/piper/` | `piper-tts` |
 | `deploy/omnivoice/` | `omnivoice-tts` |
@@ -647,16 +654,21 @@ O código fica dentro das imagens. Depois de atualizar o repositório, reconstru
 
 ```bash
 git pull
-cd deploy
-docker compose up -d --build tangerina-bot
-docker compose -f whisper/docker-compose.yml up -d --build whisper-asr
+docker compose -f docker-compose.prod.yaml up -d --build --wait
+docker compose -f docker-compose.prod.yaml up -d --build tangerina-bot   # um único serviço
 ```
 
-Mudanças no `.env` ou no compose não exigem rebuild, apenas recriar o container com `docker compose up -d <serviço>`. Para o arquivo de persona, use `docker compose up -d --force-recreate tangerina-bot`. `docker compose restart` não aplica mudanças de código nem do `.env`.
+Mudanças no `.env` ou no compose não exigem rebuild, apenas recriar o container com `up -d <serviço>`. Para o arquivo de persona, use `up -d --force-recreate tangerina-bot`. `docker compose restart` não aplica mudanças de código nem do `.env`.
+
+### Imagens
+
+As imagens do bot (cerca de 1,5 GB) e do Whisper (cerca de 2,3 GB) usam build em múltiplos estágios e PyTorch somente para CPU. O `.dockerignore` funciona como lista de permissões: só entram no build os caminhos liberados nele. Um novo diretório na raiz usado por um Dockerfile precisa ser adicionado ali.
 
 ### Variáveis de Ambiente no Docker
 
-`tangerina-bot` e `whisper-asr` carregam o `.env` da raiz por `env_file`. As variáveis declaradas em `environment` no compose, como `LOG_LEVEL`, `WHISPER_API_URL`, `OMNIVOICE_API_URL` e `OMNIVOICE_TIMEOUT`, têm prioridade e são lidas do shell. Para que venham do `.env` da raiz, use:
+Com `docker-compose.prod.yaml`, coloque todas as variáveis no `.env` da raiz. Deixe `WHISPER_API_URL` e `PIPER_API_URL` sem valor para usar os sidecars do stack. Um endereço `localhost` apontaria para o próprio container do bot.
+
+Ao usar os arquivos de `deploy/` diretamente, as variáveis declaradas em `environment`, como `LOG_LEVEL` e `WHISPER_API_URL`, e `TANGERINA_BIND_ADDRESS` são lidas do shell. Para lê-las do `.env` da raiz:
 
 ```bash
 cd deploy
@@ -678,7 +690,7 @@ Todos os serviços estão conectados à rede `tangerina-network`, permitindo com
 
 ### Voice smoke (sem Discord)
 
-Para validar TTS + STT (Piper/Whisper e rotas Flask `/tts/preview`, `/stt/transcribe`) sem entrar em canal de voz, veja [docs/voice-smoke.md](docs/voice-smoke.md) e execute `scripts/smoke_voice_roundtrip.sh` contra o host remoto ou local.
+Para validar TTS + STT (Piper/Whisper e rotas Flask `/tts/preview`, `/stt/transcribe`) sem entrar em canal de voz, veja [docs/voice-smoke.md](docs/voice-smoke.md) e execute `scripts/smoke_voice_roundtrip.sh` no próprio host.
 
 ## Testes
 
@@ -686,7 +698,7 @@ O projeto inclui uma suíte de testes automatizada com pytest, organizada em tes
 
 ### Executando em Docker
 
-Use o script `test.sh` na raiz do projeto. Ele chama o comando `docker-compose` e usa a mesma imagem da aplicação principal. O arquivo `.env` precisa existir na raiz, mesmo vazio.
+Use o script `test.sh` na raiz do projeto. Ele usa `docker compose` com `deploy/docker-compose.test.yml`, em um projeto separado chamado `tangerina-test`, e o estágio `test` de `deploy/Dockerfile`. Os alvos do `Makefile` chamam o mesmo script.
 
 ```bash
 ./test.sh [comando]
@@ -697,9 +709,8 @@ Use o script `test.sh` na raiz do projeto. Ele chama o comando `docker-compose` 
 - `integration` - Executa apenas testes de integração
 - `watch` - Executa testes em modo fail-fast (não é file-watching, apenas pytest com `-f`)
 - `coverage` - Executa testes e abre o relatório HTML de cobertura
+- `build` - Constrói a imagem Docker de testes
 - `clean` - Remove artefatos de teste e limpa containers Docker
-
-**Atenção:** `test.sh` derruba os containers do stack principal antes de rodar, e `./test.sh clean` também apaga os volumes dele. Não execute esses comandos, nem `make clean`, na máquina em que o bot está em produção.
 
 ### Executando sem Docker
 
@@ -712,7 +723,7 @@ pytest tests/ --cov=chatbot --cov=features --cov=flask_routes --cov-fail-under=7
 ### Cobertura de Código
 
 - **Requisito mínimo:** 70% de cobertura de linha para `chatbot`, `features` e `flask_routes`, com as exclusões de `.coveragerc`
-- **CI:** GitHub Actions (`.github/workflows/test.yml`) roda a suíte completa em Python 3.10, 3.11 e 3.12
+- **CI:** GitHub Actions (`.github/workflows/test.yml`) roda a suíte completa em Python 3.10, 3.11 e 3.12. Os checks `Test Results` falham quando algum teste falha, e o job `compose` valida os arquivos compose de produção e de testes
 - **Local:** `./test.sh all` e `./test.sh coverage` também falham se a cobertura estiver abaixo de 70%
 - **Relatório HTML:** Gerado em `htmlcov/index.html` após executar `./test.sh coverage`
 
@@ -760,12 +771,16 @@ As convenções para contribuir com o código estão em [AGENTS.md](AGENTS.md).
 - Procure `DAVE decryption active on voice receive` e `Voice receive stats` nos logs. `dave_failed` e `decode_failed` devem ficar em zero
 - `Empty transcript` indica que o provedor de STT não reconheceu fala
 - Procure linhas `[voice-perf]` com `ok=false` ou `fallback=true`
-- Com `WHISPER_PROVIDER=sidecar`, confirme que `whisper-asr` está no ar
+- Com `WHISPER_PROVIDER=sidecar` ou `xai`, confirme que `whisper-asr` está no ar
 
 ### Bot não fala
 
 - Confirme `TTS_PROVIDER=xai` ou `piper`
 - Com Piper no Docker, confirme `PIPER_API_URL=http://piper-tts:5001`
+
+### Memória desativada
+
+- Se o log mostrar `Local embeddings are not installed`, reconstrua com `INSTALL_LOCAL_EMBEDDINGS=true` ou use `EMBEDDING_PROVIDER=openai`
 
 ### Erro: "PyNaCl library needed in order to use voice"
 
@@ -1235,7 +1250,7 @@ curl -X POST http://localhost:5000/stt/transcribe -F "file=@preview.wav;type=aud
 - Valores de timeout:
   - `/music/play` e `/chatbot/message`: 30 segundos
   - `/music/spotify/play`: 60 segundos
-  - `/tts/speak`: 30 segundos, ou `OMNIVOICE_TIMEOUT` com OmniVoice
+  - `/tts/speak`: 30 segundos, 60 com xAI e fallback para Piper, ou `OMNIVOICE_TIMEOUT` com OmniVoice
   - `/tts/piper/speak`: 30 segundos
   - `/tts/omnivoice/speak`: `OMNIVOICE_TIMEOUT` + 30 segundos
   - Todos os outros endpoints: 10 segundos
