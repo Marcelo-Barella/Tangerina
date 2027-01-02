@@ -214,6 +214,20 @@ class TestChat:
             {"type": "function_call_output", "call_id": "call-1", "output": '{"success": true}'},
         ]
 
+    async def test_tool_follow_up_keeps_reasoning(self, http):
+        reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc"}
+        first = _tool_reply("call-1", "MusicStop", '{"guild_id": 1}')
+        first["output"].insert(0, reasoning)
+        http.reply(first)
+        http.reply(_text_reply("Parei."))
+        await XAIChatbot(FAKE_KEY).generate_response_with_tools(
+            "para", guild_id=1, app_functions={"stop_music": AsyncMock(return_value={"success": True})}
+        )
+        follow_up = http.json_body(1)["input"]
+        assert follow_up[-3] == reasoning
+        assert follow_up[-2]["type"] == "function_call"
+        assert all("_xai_reasoning" not in item for item in follow_up)
+
     async def test_truncated_reply_is_kept(self, http):
         http.reply(_text_reply("parcial", status="incomplete"))
         reply, _ = await XAIChatbot(FAKE_KEY).generate_response_with_tools("oi")
@@ -314,6 +328,17 @@ class TestTTS:
             )
         cleanup_tts_file(player.call_args.args[0])
         assert result == {"success": True, "message": "Speaking with xAI..."}
+
+    def test_preview_route_rejects_xai(self, http):
+        from flask_routes import create_flask_app
+
+        app, _ = create_flask_app(
+            MagicMock(), MagicMock(), MagicMock(), None, AsyncMock(),
+            tts_providers={"xai": XAITTSClient(FAKE_KEY)},
+        )
+        response = app.test_client().post("/tts/preview", json={"text": "oi", "provider": "xai"})
+        assert response.status_code == 400
+        assert not http.requests
 
     @pytest.mark.parametrize("provider", ["xai", "piper"])
     async def test_voice_path_uses_active_provider(self, provider):

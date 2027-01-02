@@ -8,6 +8,7 @@ from chatbot.xai_config import post_xai_json, xai_setting
 DEFAULT_XAI_MODEL = "grok-4.3"
 XAI_CHAT_TIMEOUT = 60.0
 XAI_TEMPERATURE = 0.7
+REASONING_KEY = "_xai_reasoning"
 UNAVAILABLE_REPLY = "Meu assistente de IA está indisponível agora. Falta configurar uma chave de API."
 
 
@@ -34,6 +35,7 @@ def _to_input_items(messages: List[Dict]) -> List[Dict[str, Any]]:
             )
         else:
             items.append({"role": message["role"], "content": message.get("content") or ""})
+        items.extend(message.get(REASONING_KEY, []))
     return items
 
 
@@ -41,6 +43,7 @@ def _to_completion(body: Dict[str, Any]) -> SimpleNamespace:
     if body.get("error"):
         raise RuntimeError(f"xAI /responses failed: {body['error']}")
     texts: List[str] = []
+    reasoning: List[Dict[str, Any]] = []
     tool_calls: List[SimpleNamespace] = []
     for item in body.get("output") or []:
         if item.get("type") == "function_call":
@@ -52,6 +55,8 @@ def _to_completion(body: Dict[str, Any]) -> SimpleNamespace:
                     ),
                 )
             )
+        elif item.get("type") == "reasoning":
+            reasoning.append(item)
         elif item.get("type") == "message":
             texts.extend(
                 part.get("text") or ""
@@ -63,7 +68,7 @@ def _to_completion(body: Dict[str, Any]) -> SimpleNamespace:
         finish_reason="tool_calls" if tool_calls else finish_reason,
         message=SimpleNamespace(content="".join(texts), tool_calls=tool_calls),
     )
-    return SimpleNamespace(choices=[choice])
+    return SimpleNamespace(choices=[choice], reasoning=reasoning)
 
 
 class XAIChatbot(BaseChatbot):
@@ -88,7 +93,10 @@ class XAIChatbot(BaseChatbot):
         body = await asyncio.to_thread(
             post_xai_json, "responses", self.api_key, XAI_CHAT_TIMEOUT, json=payload
         )
-        return _to_completion(body)
+        completion = _to_completion(body)
+        if completion.reasoning and completion.choices[0].message.tool_calls:
+            messages[-1][REASONING_KEY] = completion.reasoning
+        return completion
 
     def _extract_tool_calls(self, choice: SimpleNamespace) -> List[Any]:
         return choice.message.tool_calls
