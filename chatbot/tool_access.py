@@ -25,9 +25,6 @@ def find_guild_channel(guild: discord.Guild, channel_id: int) -> Optional[discor
 
 
 async def find_caller(guild: discord.Guild, user_id: int) -> Optional[discord.Member]:
-    member = guild.get_member(user_id)
-    if member is not None:
-        return member
     try:
         return await guild.fetch_member(user_id)
     except discord.HTTPException:

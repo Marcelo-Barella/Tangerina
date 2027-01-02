@@ -72,5 +72,5 @@ def create_caller_bot(guild_id, user_id, voice_channel_id=None, text_channels=()
         channel.guild = guild
         channel.permissions_for = MagicMock(return_value=discord.Permissions(view_channel=True, send_messages=True))
     guild.get_channel_or_thread = MagicMock(side_effect=channels.get)
-    guild.get_member = MagicMock(return_value=MagicMock(id=user_id))
+    guild.fetch_member = AsyncMock(return_value=MagicMock(id=user_id))
     return MagicMock(get_guild=MagicMock(side_effect={guild_id: guild}.get))

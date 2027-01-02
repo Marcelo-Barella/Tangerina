@@ -77,8 +77,14 @@ def _guild(guild_id, user_id, voice_id, text_id):
     guild.text = _channel(discord.TextChannel, text_id, guild, **WRITABLE)
     guild.channels_by_id = {voice_id: guild.voice, text_id: guild.text}
     guild.get_channel_or_thread = MagicMock(side_effect=guild.channels_by_id.get)
-    guild.get_member = MagicMock(side_effect=lambda member_id: guild.member if member_id == user_id else None)
-    guild.fetch_member = AsyncMock(side_effect=_not_found())
+    guild.get_member = MagicMock(return_value=MagicMock(id=user_id))
+
+    async def fetch_member(member_id):
+        if member_id != user_id:
+            raise _not_found()
+        return guild.member
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
     return guild
 
 
@@ -309,11 +315,14 @@ class TestSendMessage:
         assert (await _send(world))["success"] is False
         world.guild.text.send.assert_not_awaited()
 
-    async def test_uncached_member_is_fetched(self, world):
-        world.guild.get_member = MagicMock(return_value=None)
-        world.guild.fetch_member = AsyncMock(return_value=world.guild.member)
-        assert (await _send(world))["success"]
+    async def test_stale_cached_member_is_not_trusted(self, world):
+        cached = world.guild.get_member(USER)
+        world.guild.text.permissions_for.side_effect = (
+            lambda member: discord.Permissions.all() if member is cached else discord.Permissions(view_channel=True)
+        )
+        assert (await _send(world))["success"] is False
         world.guild.fetch_member.assert_awaited_once_with(USER)
+        world.guild.text.send.assert_not_awaited()
 
     async def test_unknown_member_is_refused(self, world):
         assert (await _send(world, user_id=OTHER_USER))["success"] is False
