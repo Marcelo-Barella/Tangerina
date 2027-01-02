@@ -618,6 +618,8 @@ docker compose -f whisper/docker-compose.yml up -d --build
 
 `docker compose up -d` sem nomes de serviço também inicia `omnivoice-tts` e `chromadb-viz`.
 
+Em um servidor onde o stack já roda, confira `docker compose ls` e reutilize o mesmo nome de projeto e os mesmos arquivos compose.
+
 ### Verificar Status
 
 ```bash

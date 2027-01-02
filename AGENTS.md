@@ -155,6 +155,8 @@ docker compose logs -f tangerina-bot
 
 A plain `docker compose up -d` also starts `omnivoice-tts` and `chromadb-viz`. Name the services you need.
 
+On a host that already runs the stack, check `docker compose ls` first and reuse its project name and compose files. The commands above would otherwise target a different project.
+
 `tangerina-bot` and `whisper-asr` load the root `.env` through `env_file`. Values written as `${VAR:-default}` under `environment` are interpolated from the shell or a `.env` next to the compose file, and they override the root `.env`. Add new bot settings to `.env` only, or pass `--env-file ../.env`.
 
 ### What to rebuild
@@ -191,10 +193,11 @@ pytest tests/ --cov=chatbot --cov=features --cov=flask_routes --cov-fail-under=7
 ```
 
 - CI (`.github/workflows/test.yml`) runs the full suite on Python 3.10, 3.11 and 3.12 with a 70% coverage floor. Keep code compatible with 3.10.
+- Before merging, confirm the pytest outcome in the log of each `test (3.x)` job. The `Test Results` checks can stay green when tests fail. Resolve review findings or record why they will not be fixed.
 - Mark unit tests with `pytestmark = pytest.mark.unit`. `./test.sh unit` deselects unmarked tests. Markers are strict (`pytest.ini`).
 - `asyncio_mode = auto`, so async tests need no decorator.
 - `app.py` initializes on import. Follow the import pattern in `tests/unit/test_app_startup.py`.
 - Only the `tangerina-test-unit` service mounts `deploy/` and `scripts/`.
 - `test.sh` takes the whole `deploy` compose project down before each run, and `./test.sh clean` also deletes its volumes. Never run `test.sh` or `make clean` on a host running the bot.
-- Mock all provider HTTP and Discord in tests. Never start the bot with the production Discord token.
+- Mock all provider HTTP and Discord in tests. Never start the bot with the production Discord token. Green tests do not prove live voice works, so state in the PR whether a voice change ran in a real call.
 - For a Discord-free check of running sidecars, use `scripts/smoke_voice_roundtrip.sh` ([docs/voice-smoke.md](docs/voice-smoke.md)).
