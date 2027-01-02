@@ -6,6 +6,7 @@ from google import genai
 from google.genai import types
 from chatbot.model_helper import BaseChatbot
 from chatbot.model_helper import _normalize_integer_ids
+from features.voice_perf import record_model_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,7 @@ class GeminiChatbot(BaseChatbot):
                 )
                 if model_name != models_to_try[0]:
                     logger.info(f"Using fallback model {model_name} instead of {models_to_try[0]}")
+                    record_model_fallback(model_name)
                 return response
             except Exception as api_error:
                 errors_by_model.append(f"{model_name}: {api_error}")

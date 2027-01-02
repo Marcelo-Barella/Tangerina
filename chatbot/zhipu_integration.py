@@ -3,6 +3,7 @@ import asyncio
 from typing import Optional, Dict, Any, List
 from zhipuai import ZhipuAI
 from chatbot.model_helper import BaseChatbot
+from features.voice_perf import record_model_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class ZhipuChatbot(BaseChatbot):
                 )
                 if model_name != self.model:
                     logger.info(f"Using fallback model {model_name} instead of {self.model}")
+                    record_model_fallback(model_name)
                 return response
             except Exception as api_error:
                 last_error = api_error

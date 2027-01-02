@@ -59,6 +59,16 @@ try:
 except ImportError:
     OpusError = Exception
 
+from chatbot.xai_config import xai_fallback_reason, xai_setting
+from features.voice_perf import (
+    current_utterance_id,
+    record_error,
+    utterance_headers,
+    utterance_scope,
+    voice_stage,
+    wav_duration_ms,
+    whisper_sidecar_model,
+)
 from features.voice.chimes import (
     CHIME_CAPTURE_GUARD_SEC,
     FALLING_CHIME,
@@ -69,6 +79,7 @@ from features.voice.chimes import (
 from features.voice.openai_whisper_api import (
     DEFAULT_WHISPER_LANGUAGE,
     TRANSCRIPTION_TIMEOUT,
+    WHISPER_API_MODEL,
     build_openai_whisper_client,
     transcribe_openai_whisper,
 )
@@ -79,7 +90,7 @@ from features.voice.whisper_stt import (
     log_clip_metrics,
     select_whisper_prompt,
 )
-from features.voice.xai_stt import transcribe_xai
+from features.voice.xai_stt import DEFAULT_XAI_STT_MODEL, transcribe_xai
 from features.voice.dave import log_receive_stats
 
 try:
@@ -129,6 +140,7 @@ class VoiceCommandSink(BaseSink):
         self.speak_tts_func = speak_tts_func
         self.listening_mode: Dict[int, bool] = {}
         self.listening_tasks: Dict[int, asyncio.Task] = {}
+        self.listening_utterance_ids: Dict[int, Optional[str]] = {}
         self.original_volumes: Dict[int, float] = {}
         self.last_audio_timestamps: Dict[int, float] = {}
         self._reconnection_task: Optional[asyncio.Task] = None
@@ -335,6 +347,15 @@ class VoiceCommandSink(BaseSink):
         if overlaps_chime and is_chime_echo(combined_pcm):
             return
         self._play_end_of_utterance_chime(member.id)
+        with utterance_scope(self._pending_utterance_id(member.id)):
+            await self._process_utterance(member, audio_chunks, combined_pcm)
+
+    def _pending_utterance_id(self, member_id: int) -> Optional[str]:
+        if not self.listening_mode.get(member_id, False):
+            return None
+        return self.listening_utterance_ids.get(member_id)
+
+    async def _process_utterance(self, member: discord.Member, audio_chunks: List[bytes], combined_pcm: bytes) -> None:
         try:
             audio_data = self._combine_audio_chunks(audio_chunks)
             metrics = compute_clip_metrics(
@@ -371,8 +392,9 @@ class VoiceCommandSink(BaseSink):
             logger.error(f"Error processing speech from {member.display_name}: {e}")
 
     async def _route_speech(self, member: discord.Member, text: str) -> None:
-        command_text = command_after_wake_word(text)
-        is_listening = self.listening_mode.get(member.id, False)
+        with voice_stage('wake', 'keyword', WAKE_WORD, text=text):
+            command_text = command_after_wake_word(text)
+            is_listening = self.listening_mode.get(member.id, False)
         
         if command_text is not None:
             
@@ -435,10 +457,31 @@ class VoiceCommandSink(BaseSink):
             'xai': self._transcribe_xai,
         }
         handler = provider_map.get(self.whisper_provider)
-        if handler:
-            return await handler(audio_data, prompt)
-        logger.warning("Unknown WHISPER_PROVIDER %r, falling back to zhipu", self.whisper_provider)
-        return await self._transcribe_zhipu(audio_data, prompt)
+        provider = self.whisper_provider if handler else 'zhipu'
+        fallback_reason = xai_fallback_reason('WHISPER_PROVIDER') if handler else 'unknown_provider'
+        with voice_stage(
+            'stt',
+            provider,
+            self._stt_model(provider),
+            audio_in_ms=wav_duration_ms(audio_data),
+            fallback_reason=fallback_reason,
+        ) as perf:
+            if not handler:
+                logger.warning("Unknown WHISPER_PROVIDER %r, falling back to zhipu", self.whisper_provider)
+                handler = self._transcribe_zhipu
+            text = await handler(audio_data, prompt)
+            perf.set_text(text)
+            return text
+
+    def _stt_model(self, provider: str) -> str:
+        models: Dict[str, Callable[[], str]] = {
+            'openai-api': lambda: WHISPER_API_MODEL,
+            'openai': lambda: 'medium',
+            'sidecar': whisper_sidecar_model,
+            'zhipu': lambda: 'glm-asr-2512',
+            'xai': lambda: xai_setting('XAI_STT_MODEL', DEFAULT_XAI_STT_MODEL),
+        }
+        return models[provider]()
 
     def _get_openai_whisper_client(self):
         if self._openai_whisper_client is None:
@@ -451,6 +494,7 @@ class VoiceCommandSink(BaseSink):
     async def _transcribe_openai_api(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
         if not self.openai_api_key:
             logger.error("OPENAI_API_KEY not set for OpenAI Whisper API")
+            record_error('missing_key')
             return None
         try:
             audio_data.seek(0)
@@ -464,6 +508,7 @@ class VoiceCommandSink(BaseSink):
             return text if text else None
         except Exception as e:
             logger.error(f"OpenAI Whisper API transcription error: {e}")
+            record_error(e)
             return None
 
     async def _transcribe_xai(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
@@ -474,14 +519,17 @@ class VoiceCommandSink(BaseSink):
             return text or None
         except Exception as e:
             logger.error(f"xAI STT transcription error: {e}")
+            record_error(e)
             return None
 
     async def _transcribe_openai_local(self, audio_data: io.BytesIO, whisper_prompt: str) -> Optional[str]:
         if whisper is None:
             logger.error("openai-whisper package not installed")
+            record_error('missing_dependency')
             return None
         model = self._load_whisper_model()
         if model is None:
+            record_error('model_load_failed')
             return None
         audio_data.seek(0)
         tmp_file_path = None
@@ -499,6 +547,7 @@ class VoiceCommandSink(BaseSink):
             return text if text else None
         except Exception as e:
             logger.error(f"Whisper transcription error: {e}")
+            record_error(e)
             return None
         finally:
             self._cleanup_temp_file(tmp_file_path)
@@ -513,23 +562,27 @@ class VoiceCommandSink(BaseSink):
             data.add_field('prompt', whisper_prompt)
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.post(url, data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
+                async with session.post(url, headers=utterance_headers(), data=data, timeout=aiohttp.ClientTimeout(total=TRANSCRIPTION_TIMEOUT)) as response:
                     if response.status == 200:
                         result = await response.json()
                         text = result.get('text', '').strip()
                         return text if text else None
                     error_text = await response.text()
                     logger.error(f"Whisper sidecar transcription error: HTTP {response.status} - {error_text}")
+                    record_error(f'http_{response.status}')
                     return None
         except asyncio.TimeoutError:
             logger.error("Whisper sidecar transcription timeout")
+            record_error('timeout')
             return None
         except Exception as e:
             logger.error(f"Whisper sidecar transcription error: {e}")
+            record_error(e)
             return None
 
     async def _transcribe_zhipu(self, audio_data: io.BytesIO, _whisper_prompt: str) -> Optional[str]:
         if not self.zhipu_api_key:
+            record_error('missing_key')
             return None
         audio_data.seek(0)
         audio_bytes = audio_data.read()
@@ -548,12 +601,15 @@ class VoiceCommandSink(BaseSink):
                         return text if text else None
                     error_text = await response.text()
                     logger.error(f"GLM-ASR-2512 transcription error: HTTP {response.status} - {error_text}")
+                    record_error(f'http_{response.status}')
                     return None
         except asyncio.TimeoutError:
             logger.error("GLM-ASR-2512 transcription timeout")
+            record_error('timeout')
             return None
         except Exception as e:
             logger.error(f"GLM-ASR-2512 transcription error: {e}")
+            record_error(e)
             return None
 
     def _cleanup_temp_file(self, file_path: Optional[str]) -> None:
@@ -677,6 +733,7 @@ class VoiceCommandSink(BaseSink):
             return
         self.original_volumes[member.id] = current_volume
         self.listening_mode[member.id] = True
+        self.listening_utterance_ids[member.id] = current_utterance_id()
         await self.music_service.set_volume(self.guild_id, LISTENING_VOLUME)
         logger.info(f"Activated listening mode for {member.display_name}, volume lowered to {LISTENING_VOLUME}")
         self._end_chime_played.discard(member.id)
@@ -705,10 +762,13 @@ class VoiceCommandSink(BaseSink):
             return
         await self._cancel_listening_task(member.id)
         await self._deactivate_listening_mode(member)
-        if not self.chatbot:
-            return
         try:
-            response = await self._generate_chatbot_response(member, text)
+            with self._llm_stage() as perf:
+                if not self.chatbot:
+                    perf.fail('not_configured')
+                    return
+                response = await self._generate_chatbot_response(member, text)
+                perf.set_text(response)
             if not response:
                 return
             text_channel = self._get_text_channel()
@@ -718,6 +778,19 @@ class VoiceCommandSink(BaseSink):
             await self._speak_response_if_enabled(response)
         except Exception as e:
             logger.error(f"Chatbot error in listening mode: {e}")
+
+    def _llm_stage(self):
+        fallback_reason = xai_fallback_reason('MODEL_PROVIDER')
+        if not self.chatbot:
+            return voice_stage('llm', os.getenv('MODEL_PROVIDER', 'zhipu'), fallback_reason=fallback_reason)
+        class_name = type(self.chatbot).__name__
+        if class_name == 'UnavailableChatbot':
+            return voice_stage('llm', 'xai', fallback_reason=fallback_reason)
+        get_models = getattr(self.chatbot, '_get_models_to_try', None)
+        models = get_models() if callable(get_models) else None
+        model = models[0] if isinstance(models, list) and models else None
+        provider = class_name.removesuffix('Chatbot').lower()
+        return voice_stage('llm', provider, model, fallback_reason=fallback_reason)
 
     async def _generate_chatbot_response(self, member: discord.Member, text: str) -> Optional[str]:
         if not self.chatbot.memory_manager:
@@ -745,6 +818,8 @@ class VoiceCommandSink(BaseSink):
     async def _speak_response_if_enabled(self, response: str) -> None:
         tts_provider = self._voice_tts_provider()
         if not self.tts_providers.get(tts_provider) or not self.speak_tts_func:
+            with voice_stage('tts', tts_provider, text=response, fallback_reason=xai_fallback_reason('TTS_PROVIDER')) as perf:
+                perf.fail('not_configured')
             return
         voice_client = self.music_service.music_bot.voice_clients.get(self.guild_id)
         if voice_client and voice_client.is_connected():
