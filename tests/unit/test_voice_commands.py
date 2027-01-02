@@ -75,7 +75,6 @@ class TestVoiceCommandSinkInit:
         assert sink.guild_id == TEST_GUILD_ID
         assert sink.whisper_provider == 'sidecar'
         assert isinstance(sink.audio_buffers, dict)
-        assert isinstance(sink.speaking_users, set)
 
     def test_voice_command_sink_voice_commands_mapping(self):
         assert VoiceCommandSink.VOICE_COMMANDS['play'] == ['toca', 'play', 'tocar']
@@ -171,8 +170,11 @@ class TestVoiceCommandSinkAudioProcessing:
 
     def test_has_speech_energy_rejects_quiet_audio(self, sink_instance):
         sink, _, _, _ = sink_instance
-        assert sink._has_speech_energy(b'\x00\x00' * 100) is False
-        assert sink._has_speech_energy(SPEECH_PCM_CHUNK) is True
+        member = MagicMock(id=999)
+        sink.audio_buffers[999] = [b'\x00\x00' * 1920] * 20
+        assert sink._capture.take(member).has_speech() is False
+        sink.audio_buffers[999] = [SPEECH_PCM_CHUNK] * 20
+        assert sink._capture.take(member).has_speech() is True
 
 
 @pytest.mark.unit
@@ -391,13 +393,11 @@ class TestVoiceCommandSinkCleanup:
         sink, _, _, _ = sink_instance
         
         sink.audio_buffers[999] = MagicMock()
-        sink.speaking_users.add(999)
         sink.listening_mode[999] = True
         
         sink.cleanup()
         
         assert len(sink.audio_buffers) == 0
-        assert len(sink.speaking_users) == 0
         assert len(sink.listening_mode) == 0
 
 
@@ -1016,7 +1016,7 @@ class TestVoiceCommandErrorHandling:
         assert sink._transcribe_audio.called
         assert sink._route_speech.called
 
-    def test_audio_buffer_overflow(self, sink_instance):
+    def test_audio_buffer_keeps_every_frame(self, sink_instance):
         sink, _, _, _ = sink_instance
         
         mock_user = MagicMock(spec=discord.Member)
@@ -1027,7 +1027,7 @@ class TestVoiceCommandErrorHandling:
         for _ in range(200):
             sink.write(mock_user, mock_audio_data)
         
-        assert len(sink.audio_buffers[999]) <= 150
+        assert len(sink.audio_buffers[999]) == 200
 
     @pytest.mark.asyncio
     async def test_process_speech_handles_transcription_failure(self, sink_instance):
